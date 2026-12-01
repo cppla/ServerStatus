@@ -1,11 +1,11 @@
 const SORT_PREFERENCE_KEY = 'serverstatusSortPreference';
-const SORT_FIELDS = new Set(['config','name','status','load','cpu','memory','hdd','traffic','loss']);
 
 function loadSortPreference(){
   const fallback = { sort: 'config', dir: 'asc' };
   try{
     const saved = JSON.parse(localStorage.getItem(SORT_PREFERENCE_KEY) || 'null');
-    if(saved && SORT_FIELDS.has(saved.sort) && (saved.dir === 'asc' || saved.dir === 'desc')) return saved;
+    const sortFields = Array.from(document.getElementById('sortSelect').options, option => option.value);
+    if(saved && sortFields.includes(saved.sort) && (saved.dir === 'asc' || saved.dir === 'desc')) return saved;
   }catch(_err){}
   return fallback;
 }
@@ -75,14 +75,14 @@ function humanMinMBFromKiB(kib){ return hasReading(kib) ? humanMinMBFromB(kib * 
 function humanMinMBFromMiB(mib){ return hasReading(mib) ? humanMinMBFromB(mib * 1024 * 1024) : '—'; }
 function humanMinMBFromB(bytes){ return humanBytes(bytes, 1000 * 1000); }
 function humanMinKBFromB(bytes){ return humanBytes(bytes, 1000); }
-function humanBytes(bytes, minUnit){
+function humanBytes(bytes, minUnit = 1){
   if(!hasReading(bytes)) return '—';
   const units = ['B','KB','MB','GB','TB','PB'];
   let index = minUnit >= 1000 * 1000 ? 2 : minUnit >= 1000 ? 1 : 0;
   let divisor = Math.pow(1000, index);
   let value = Math.max(0, bytes) / divisor;
   while(value >= 1000 && index < units.length - 1){ value /= 1000; index++; }
-  const out = value >= 100 ? value.toFixed(0) : value.toFixed(1);
+  const out = index === 0 || value >= 100 ? value.toFixed(0) : value.toFixed(1);
   return out + units[index];
 }
 function cpuCores(s){
@@ -186,6 +186,11 @@ function alertLevel(kind, value){
 function percentUsed(used, total){
   return hasReading(used) && hasReading(total) && total > 0 ? used / total * 100 : null;
 }
+function monthlyBytes(reported, counter, baseline){
+  if(hasReading(reported)) return reported;
+  if(!hasReading(counter)) return null;
+  return Math.max(0, counter - num(baseline));
+}
 
 function metrics(s){
   const cached = snapshotMetrics.get(s);
@@ -193,11 +198,12 @@ function metrics(s){
   const online = !!(s.online4 || s.online6);
   const memPct = online ? percentUsed(s.memory_used, s.memory_total) : null;
   const hddPct = online ? percentUsed(s.hdd_used, s.hdd_total) : null;
-  const monthIn = Number.isFinite(s.month_network_in) ? s.month_network_in : Math.max(0, num(s.network_in) - num(s.last_network_in));
-  const monthOut = Number.isFinite(s.month_network_out) ? s.month_network_out : Math.max(0, num(s.network_out) - num(s.last_network_out));
-  const traffic = monthIn + monthOut;
+  const monthIn = monthlyBytes(s.month_network_in, s.network_in, s.last_network_in);
+  const monthOut = monthlyBytes(s.month_network_out, s.network_out, s.last_network_out);
+  const traffic = monthIn === null && monthOut === null ? null : (monthIn ?? 0) + (monthOut ?? 0);
   const losses = [s.ping_10010, s.ping_189, s.ping_10086].map(v => online && hasReading(v) ? Math.min(v, 100) : null);
-  const loss = Math.max(...losses.map(v => v ?? -1));
+  const measuredLosses = losses.filter(v => v !== null);
+  const loss = measuredLosses.length ? Math.max(...measuredLosses) : null;
   const blocked = losses.every(p => p === 100);
   const reasons = { warning: [], critical: [] };
   function check(kind, label, value){
@@ -282,23 +288,24 @@ function visibleServers(){
     if(!q) return true;
     return [server.name, server.type, server.host, server.location, os].some(v => String(v || '').toLowerCase().includes(q));
   });
+  const dir = S.filters.dir === 'asc' ? 1 : -1;
+  const value = server => {
+    const m = metrics(server);
+    switch(S.filters.sort){
+      case 'name': case 'type': case 'location': return String(server[S.filters.sort] || '');
+      case 'status': return Number(m.online);
+      case 'load': return m.online && hasReading(server.load_1) ? server.load_1 : null;
+      case 'cpu': return m.online && hasReading(server.cpu) ? server.cpu : null;
+      case 'memory': return m.memPct;
+      case 'hdd': return m.hddPct;
+      case 'traffic': return m.traffic;
+      case 'loss': return m.loss;
+      default: return num(server._order);
+    }
+  };
   rows.sort((a, b) => {
-    const dir = S.filters.dir === 'asc' ? 1 : -1;
-    const ma = metrics(a), mb = metrics(b);
-    const value = (server, m) => ({
-      config: num(server._order),
-      name: String(server.name || ''),
-      type: String(server.type || ''),
-      location: String(server.location || ''),
-      status: m.online ? 1 : 0,
-      load: num(server.load_1),
-      cpu: num(server.cpu),
-      memory: m.memPct,
-      hdd: m.hddPct,
-      traffic: m.traffic,
-      loss: m.loss
-    })[S.filters.sort];
-    const va = value(a, ma), vb = value(b, mb);
+    const va = value(a), vb = value(b);
+    if(va === null || vb === null) return Number(va === null) - Number(vb === null);
     if(typeof va === 'string') return va.localeCompare(vb, 'zh-CN') * dir;
     return (va - vb) * dir;
   });
@@ -373,8 +380,8 @@ function renderOverview(){
   const online = S.servers.filter(s => metrics(s).online).length;
   const alerts = alertStats();
   const sslWarn = S.ssl.filter(c => sslStatus(c).cls !== 'ok').length;
-  const monthDown = S.servers.reduce((sum, s) => sum + metrics(s).monthIn, 0);
-  const monthUp = S.servers.reduce((sum, s) => sum + metrics(s).monthOut, 0);
+  const monthDown = S.servers.reduce((sum, s) => sum + (metrics(s).monthIn ?? 0), 0);
+  const monthUp = S.servers.reduce((sum, s) => sum + (metrics(s).monthOut ?? 0), 0);
   $('overviewCards').innerHTML = [
     card('在线主机', `${online}/${total}`, '当前在线节点', online === total ? 'ok' : 'warn'),
     card('证书风险', sslWarn, sslWarn ? '异常、临期或待检测' : '证书正常', sslWarn ? 'warn' : 'ok'),
@@ -510,7 +517,7 @@ function detailResourceHTML(s, m){
     ${resourceMeter('内存', `${humanMinMBFromKiB(s.memory_used)} / ${humanMinMBFromKiB(s.memory_total)}`, m.memPct, 'mem')}
     ${resourceMeter('虚存', `${humanMinMBFromKiB(s.swap_used)} / ${humanMinMBFromKiB(s.swap_total)}`, swapPct, 'swap')}
     ${resourceMeter(s.hdd_incomplete ? '硬盘（仅含已采集磁盘）' : '硬盘', `${humanMinMBFromMiB(s.hdd_used)} / ${humanMinMBFromMiB(s.hdd_total)}`, m.hddPct, 'hdd')}
-    <div class="resource-mini"><span>IO</span><strong>读 ${humanMinMBFromB(s.io_read)} / 写 ${humanMinMBFromB(s.io_write)}</strong></div>`;
+    <div class="resource-mini"><span>IO</span><strong>读 ${humanBytes(s.io_read)} / 写 ${humanBytes(s.io_write)}</strong></div>`;
 }
 function chartLegend(series){
   return `<div class="chart-legend">${series.map(item => `<span><i style="background:${esc(item.color)}"></i>${esc(item.label)}</span>`).join('')}</div>`;
@@ -674,11 +681,14 @@ function certIssuerHTML(c){
   const title = c.issuer_cn && c.issuer_cn !== issuer ? ` title="${esc(issuer)} · ${esc(c.issuer_cn)}"` : '';
   return `<span class="cert-issuer"${title}>${esc(issuer)}</span>`;
 }
+function certificateExpiryUTC(timestamp){
+  return new Date(timestamp * 1000).toISOString().slice(0, 19).replace('T', ' ');
+}
 function renderSSL(){
   $('sslBody').innerHTML = S.ssl.map(c => {
     const { cls, status } = sslStatus(c);
     const hasExpiry = !c.error && !!c.expire_ts;
-    const dt = hasExpiry ? new Date(c.expire_ts * 1000).toISOString().replace('T',' ').replace(/\.\d+Z/,'') : '-';
+    const dt = hasExpiry ? certificateExpiryUTC(c.expire_ts) : '-';
     const alertClass = cls === 'err' ? 'alert-critical' : cls === 'warn' ? 'alert-warning' : '';
     return `<tr class="${alertClass}"><td>${esc(c.name || '-')}</td><td>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</td><td>${certIssuerHTML(c)}</td><td>${esc(c.port || 443)}</td><td><span class="badge ${cls}">${esc(hasExpiry ? c.expire_days : '-')}</span></td><td>${dt}</td><td><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></td></tr>`;
   }).join('') || `<tr><td colspan="7" class="muted" style="text-align:center;padding:1rem;">无证书数据</td></tr>`;
@@ -688,7 +698,7 @@ function renderSSLCards(){
   wrap.innerHTML = S.ssl.map(c => {
     const { cls, status } = sslStatus(c);
     const hasExpiry = !c.error && !!c.expire_ts;
-    const dt = hasExpiry ? new Date(c.expire_ts * 1000).toISOString().slice(0,10) : '-';
+    const dt = hasExpiry ? certificateExpiryUTC(c.expire_ts) : '-';
     const alertClass = cls === 'err' ? ' alert-critical' : cls === 'warn' ? ' alert-warning' : '';
     return `<div class="card${alertClass}"><div class="card-header"><div class="card-title">${esc(c.name || '-')}</div><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></div><div class="kvlist"><div><span class="key">域名</span><span>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</span><span class="cert-issuer-line"><span class="cert-issuer-label">签发机构</span> ${certIssuerHTML(c)}</span></div><div><span class="key">端口</span><span>${esc(c.port || 443)}</span></div><div><span class="key">剩余</span><span>${hasExpiry ? `${esc(c.expire_days)} 天` : '-'}</span></div><div><span class="key">到期（UTC）</span><span>${dt}</span></div></div></div>`;
   }).join('') || '<div class="empty-state">无证书数据</div>';

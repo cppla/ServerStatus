@@ -115,6 +115,23 @@ test('capacity uses decimal GB and identifies partially visible disks', async ({
   await expect(page.locator('#detailContent [data-kind=hdd]')).not.toContainText('仅含已采集磁盘');
 });
 
+test('disk I/O in node details distinguishes small readings, zero and missing data', async ({ page }) => {
+  const server = { name: 'disk-io', online4: true, io_read: 0, io_write: 24_576 };
+  await openWithStats(page, [server]);
+  await page.locator('#serversBody .row-server').click();
+  const io = page.locator('#detailContent .resource-mini strong');
+  await expect(io).toHaveText('读 0B / 写 24.6KB');
+
+  Object.assign(server, { io_read: 2_000_000, io_write: 1 });
+  await page.evaluate(() => fetchData());
+  await expect(io).toHaveText('读 2.0MB / 写 1B');
+
+  delete server.io_read;
+  Object.assign(server, { io_write: 0, missing_metrics: ['io_write'] });
+  await page.evaluate(() => fetchData());
+  await expect(io).toHaveText('读 — / 写 —');
+});
+
 for (const width of [1280, 390]) {
   test(`node details keep and restore keyboard focus across updates at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 840 });

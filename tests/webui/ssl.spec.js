@@ -9,7 +9,7 @@ const certificate = {
 
 for (const compact of [false, true]) {
   test.describe(compact ? 'SSL cards' : 'SSL table', () => {
-    test.use({ viewport: compact ? { width: 390, height: 844 } : { width: 1280, height: 800 } });
+    test.use({ viewport: compact ? { width: 390, height: 844 } : { width: 1280, height: 800 }, timezoneId: 'Asia/Shanghai' });
 
     const items = page => page.locator(compact ? '#sslCards .card' : '#sslBody tr');
     const badge = item => item.locator(compact ? '.card-header .badge' : 'td:last-child .badge');
@@ -84,20 +84,20 @@ for (const compact of [false, true]) {
       await expect(badge(item)).toHaveClass('badge ok');
       await expect(badge(item)).toHaveAttribute('title', '');
       await expect(remaining(item)).toHaveText(compact ? '90 天' : '90');
-      const date = new Date(current.expire_ts * 1000).toISOString();
-      await expect(expiry(item)).toHaveText(compact ? date.slice(0, 10) : date.replace('T', ' ').replace(/\.\d+Z/, ''));
+      await expect(expiry(item)).toHaveText('2036-07-18 13:20:00');
       await expect(risk(page)).toHaveText('0');
       await expect(item).not.toHaveClass(/alert-/);
     });
 
     test('older snapshots and pending checks show an unknown issuer', async ({ page }) => {
       await openSSL(page, () => [
-        { ...certificate, name: 'legacy' },
+        { ...certificate, name: 'legacy', expire_ts: Date.parse('2027-02-02T01:15:48Z') / 1000 },
         { ...certificate, name: 'pending', expire_ts: 0, issuer: 'Old CA' },
         { ...certificate, name: 'observed', mismatch: true, issuer: 'ZeroSSL' }
       ]);
       const issuers = items(page).locator('.cert-issuer');
       await expect(issuers).toHaveText(['—', '—', 'ZeroSSL']);
+      await expect(expiry(items(page).filter({ hasText: 'legacy' }))).toHaveText('2027-02-02 01:15:48');
       await expect(badge(items(page).filter({ hasText: 'observed' }))).toHaveText('域名不匹配');
     });
   });

@@ -117,6 +117,64 @@ test('status filters distinguish offline and online alerts', async ({ page }) =>
   await expect(page.locator('#serversBody')).not.toContainText('echo-offline');
 });
 
+for (const field of ['location', 'type']) {
+  test(`sorting by the ${field} header syncs the dropdown and survives reload`, async ({ page }) => {
+    const header = page.locator(`#serversTable th[data-sort="${field}"]`);
+    const names = page.locator('#serversBody .node-name');
+    for (const direction of ['升序', '降序']) {
+      await header.click();
+      const sign = direction === '升序' ? 1 : -1;
+      const expected = [...statsFixture.servers]
+        .sort((a, b) => a[field].localeCompare(b[field], 'zh-CN') * sign)
+        .map(server => server.name);
+      await expect(page.locator('#sortSelect')).toHaveValue(field);
+      await expect(names).toHaveText(expected);
+      await page.reload();
+      await expect(page.locator('#sortSelect')).toHaveValue(field);
+      await expect(page.locator('#sortDirection')).toHaveText(direction);
+      await expect(names).toHaveText(expected);
+    }
+  });
+}
+
+test('metric sorting keeps missing readings last and retains measured zero and offline monthly usage', async ({ page }) => {
+  const readings = value => ({
+    online4: true, cpu: value, load_1: value, memory_used: value, memory_total: 100,
+    hdd_used: value, hdd_total: 100, ping_189: value
+  });
+  const servers = [
+    { name: 'sort-missing', ...readings(0), missing_metrics: ['cpu', 'load_1', 'memory_used', 'hdd_used', 'ping_189'] },
+    { name: 'sort-offline', ...readings(90), online4: false, month_network_out: 7_000_000 },
+    { name: 'sort-high', ...readings(50), network_in: 3_000_000 },
+    { name: 'sort-zero', ...readings(0), month_network_in: 0, month_network_out: 0, network_in: 9_000_000 },
+    { name: 'sort-mid', ...readings(20), ping_10010: 100, missing_metrics: ['ping_10010'],
+      network_in: 1_000_000, last_network_in: -1_000_000 },
+    ...statsFixture.servers
+  ];
+  await page.route(/\/json\/stats\.json(?:\?|$)/, route => route.fulfill({ json: { servers } }));
+  await page.reload();
+  await page.locator('#serverSearch').fill('sort-');
+  const names = page.locator('#serversBody .node-name');
+  await expect(names).toHaveCount(5);
+  const row = name => page.locator('#serversBody .row-server').filter({ hasText: name });
+  await expect(row('sort-missing').locator('.caps-traffic .half')).toHaveText(['—', '—']);
+  await expect(row('sort-offline').locator('.caps-traffic .half')).toHaveText(['—', '7.0MB']);
+  await expect(row('sort-mid').locator('.bucket label')).toHaveText(['—', '20%', '—']);
+  await expect(row('sort-zero').locator('.caps-traffic .half')).toHaveText(['0.0MB', '0.0MB']);
+
+  for (const ascending of [true, false]) {
+    if (!ascending) await page.locator('#sortDirection').click();
+    for (const field of ['load', 'cpu', 'memory', 'hdd', 'loss', 'traffic']) {
+      await page.locator('#sortSelect').selectOption(field);
+      const known = ['sort-zero', 'sort-mid', 'sort-high'];
+      const missing = ['sort-missing'];
+      if (field === 'traffic') known.push('sort-offline');
+      else missing.push('sort-offline');
+      await expect(names, field).toHaveText([...(ascending ? known : known.reverse()), ...missing]);
+    }
+  }
+});
+
 test('online node detail shows resources and labeled charts', async ({ page }) => {
   await page.locator('#serversBody .row-server', { hasText: 'alpha-online' }).click();
   await expect(page.locator('#detailModal')).toBeVisible();
