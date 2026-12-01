@@ -675,11 +675,17 @@ function sslStatus(c){
   if(c.expire_days <= 7) return { cls: 'warn', status: '将到期' };
   return { cls: 'ok', status: '正常' };
 }
+const CERT_ISSUER_BRANDS = [
+  [/^Google Trust Services(?: LLC)?$/i, 'Google'],
+  [/^ZeroSSL(?:\s|$)/i, 'ZeroSSL'],
+  [/^TrustAsia(?:\s|$)/i, 'TrustAsia'],
+  [/^Let['’]s Encrypt(?:\s|$)/i, "Let's Encrypt"]
+];
 function certIssuerHTML(c){
   const issuer = c.issuer || c.issuer_cn;
   if(c.error || !c.expire_ts || !issuer) return '<span class="cert-issuer">—</span>';
-  const title = c.issuer_cn && c.issuer_cn !== issuer ? ` title="${esc(issuer)} · ${esc(c.issuer_cn)}"` : '';
-  return `<span class="cert-issuer"${title}>${esc(issuer)}</span>`;
+  const brand = CERT_ISSUER_BRANDS.find(([pattern]) => pattern.test(issuer));
+  return `<span class="cert-issuer">${esc(brand ? brand[1] : issuer)}</span>`;
 }
 function certificateExpiryUTC(timestamp){
   return new Date(timestamp * 1000).toISOString().slice(0, 19).replace('T', ' ');
