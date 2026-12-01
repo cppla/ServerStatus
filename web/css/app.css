@@ -56,7 +56,9 @@ table.data tbody tr:hover{background:rgba(59,130,246,.045)}
 @keyframes fade{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
 
 /* modal styles */
-.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding:5vh 1rem;z-index:50;backdrop-filter:blur(4px)}
+.modal-backdrop{position:fixed;inset:0;margin:0;width:100%;height:100%;max-width:none;max-height:none;border:0;color:inherit;background:rgba(0,0,0,.55);align-items:flex-start;justify-content:center;padding:5vh 1rem;backdrop-filter:blur(4px)}
+.modal-backdrop[open]{display:flex}
+.modal-backdrop::backdrop{background:transparent}
 .modal-box{position:relative;width:100%;max-width:560px;background:var(--bg-alt);border:1px solid var(--border);border-radius:16px;box-shadow:0 8px 30px -6px rgba(0,0,0,.6);padding:1.25rem 1.35rem;display:flex;flex-direction:column;gap:.9rem;animation:fade .25s ease}
 .modal-title{margin:0;font-size:16px;font-weight:600;letter-spacing:.5px}
 .modal-close{position:absolute;top:10px;right:12px;background:transparent;border:0;color:var(--text-dim);font-size:20px;line-height:1;cursor:pointer;padding:4px;border-radius:8px;transition:var(--trans)}
@@ -99,6 +101,8 @@ body.light .proto-signal i{background:#cbd5e1}
 body.light .virt-pill{background:color-mix(in srgb,var(--virt) 12%,#fff);color:color-mix(in srgb,var(--virt) 68%,#111827)}
 .node-identity{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-width:0;vertical-align:middle}
 .node-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+button.node-name{appearance:none;background:none;border:0;padding:0;font:inherit;letter-spacing:inherit;cursor:pointer}
+button.node-name:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .row-server .node-name{max-width:160px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;font-weight:750;letter-spacing:.15px}
 .row-server[data-online="1"]:hover .node-name{color:var(--accent)}
 .node-state-icon{flex:none}

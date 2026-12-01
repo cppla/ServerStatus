@@ -14,7 +14,7 @@ for (const compact of [false, true]) {
     const items = page => page.locator(compact ? '#sslCards .card' : '#sslBody tr');
     const badge = item => item.locator(compact ? '.card-header .badge' : 'td:last-child .badge');
     const remaining = item => compact ? item.getByText('剩余', { exact: true }).locator('+ span') : item.locator('td:nth-child(5)');
-    const expiry = item => compact ? item.getByText('到期', { exact: true }).locator('+ span') : item.locator('td:nth-child(6)');
+    const expiry = item => compact ? item.getByText('到期（UTC）', { exact: true }).locator('+ span') : item.locator('td:nth-child(6)');
     const risk = page => page.locator('#overviewCards .overview-card', { hasText: '证书风险' }).locator('.value');
 
     async function openSSL(page, getCertificates) {

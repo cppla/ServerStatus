@@ -321,6 +321,7 @@ function renderActivePanel(){
 }
 
 function renderServersView(){
+  const focusedKey = document.activeElement.closest('button.node-name')?.closest('[data-key]')?.dataset.key;
   const compact = isCompactLayout();
   S.layoutCompact = compact;
   normalizeServersToolbarState();
@@ -332,6 +333,7 @@ function renderServersView(){
     clearHTML('serversCards');
     renderServers();
   }
+  if(focusedKey) focusServerNode(focusedKey, true);
 }
 
 function renderMonitorsView(){
@@ -438,7 +440,10 @@ function nodeStatusIcon(state, decorative = false){
 function nodeIdentityHTML(s, m){
   const name = esc(s.name || '-');
   const marker = nodeStatusIcon(m.online ? m.rowLevel : 'offline');
-  return `<span class="node-identity"><bdi class="node-name" title="${name}">${name}</bdi>${marker}</span>`;
+  const label = m.online
+    ? `<button class="node-name" type="button" tabindex="0" dir="auto" title="${name}" aria-haspopup="dialog">${name}</button>`
+    : `<bdi class="node-name" title="${name}">${name}</bdi>`;
+  return `<span class="node-identity">${label}${marker}</span>`;
 }
 function detailNodeStatusHTML(m){
   const state = m.online ? m.rowLevel : 'offline';
@@ -598,9 +603,9 @@ function renderServersCards(){
       <div class="kvlist">
         <div><span class="key">负载</span><span>${hasReading(live.load_1) ? live.load_1.toFixed(2) : '—'}</span></div>
         <div><span class="key">在线</span><span>${esc(live.uptime || '—')}</span></div>
-        <div><span class="key">月流量</span><span>${trafficCaps(m, true)}</span></div>
+        <div><span class="key">月流量 ↓|↑</span><span>${trafficCaps(m, true)}</span></div>
         ${m.online ? '' : `<div><span class="key">总流量 ↓|↑</span><span>${humanMinMBFromB(s.network_in)} | ${humanMinMBFromB(s.network_out)}</span></div>`}
-        <div><span class="key">网络</span><span>${networkRate(live)}</span></div>
+        <div><span class="key">网络 ↓|↑</span><span>${networkRate(live)}</span></div>
         <div><span class="key">CPU</span><span>${percentLabel(live.cpu)}</span></div>
         <div><span class="key">内存</span><span>${percentLabel(m.memPct)}</span></div>
       </div>
@@ -685,7 +690,7 @@ function renderSSLCards(){
     const hasExpiry = !c.error && !!c.expire_ts;
     const dt = hasExpiry ? new Date(c.expire_ts * 1000).toISOString().slice(0,10) : '-';
     const alertClass = cls === 'err' ? ' alert-critical' : cls === 'warn' ? ' alert-warning' : '';
-    return `<div class="card${alertClass}"><div class="card-header"><div class="card-title">${esc(c.name || '-')}</div><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></div><div class="kvlist"><div><span class="key">域名</span><span>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</span><span class="cert-issuer-line"><span class="cert-issuer-label">签发机构</span> ${certIssuerHTML(c)}</span></div><div><span class="key">端口</span><span>${esc(c.port || 443)}</span></div><div><span class="key">剩余</span><span>${hasExpiry ? `${esc(c.expire_days)} 天` : '-'}</span></div><div><span class="key">到期</span><span>${dt}</span></div></div></div>`;
+    return `<div class="card${alertClass}"><div class="card-header"><div class="card-title">${esc(c.name || '-')}</div><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></div><div class="kvlist"><div><span class="key">域名</span><span>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</span><span class="cert-issuer-line"><span class="cert-issuer-label">签发机构</span> ${certIssuerHTML(c)}</span></div><div><span class="key">端口</span><span>${esc(c.port || 443)}</span></div><div><span class="key">剩余</span><span>${hasExpiry ? `${esc(c.expire_days)} 天` : '-'}</span></div><div><span class="key">到期（UTC）</span><span>${dt}</span></div></div></div>`;
   }).join('') || '<div class="empty-state">无证书数据</div>';
 }
 
@@ -700,9 +705,16 @@ function detailTrafficPeriod(s){
 
 function openDetail(key){
   S.openDetailKey = key;
-  $('detailModal').style.display = 'flex';
+  $('detailModal').showModal();
   refreshDetail();
-  document.addEventListener('keydown', escCloseOnce);
+  $('detailClose').focus();
+}
+function focusServerNode(key, preventScroll = false){
+  const list = $(isCompactLayout() ? 'serversCards' : 'serversBody');
+  const target = list.querySelector(`[data-key="${CSS.escape(key)}"] button.node-name`)
+    || list.querySelector('button.node-name')
+    || document.querySelector('#navTabs [data-tab="servers"]');
+  target.focus({preventScroll});
 }
 function findServer(key){ return S.servers.find(s => s._key === key); }
 function refreshDetail(){
@@ -758,11 +770,11 @@ function refreshDetail(){
   drawLineChart('latChart', latencySeries, '暂无延迟数据', 'ms');
 }
 function closeDetail(){
-  $('detailModal').style.display = 'none';
+  const key = S.openDetailKey;
+  $('detailModal').close();
   S.openDetailKey = null;
-  document.removeEventListener('keydown', escCloseOnce);
+  if(key) focusServerNode(key);
 }
-function escCloseOnce(e){ if(e.key === 'Escape') closeDetail(); }
 
 function drawLineChart(id, series, emptyText, unit = ''){
   const canvas = $(id);
@@ -1261,6 +1273,19 @@ function bindAdmin(){
 }
 
 $('detailClose').addEventListener('click', closeDetail);
+$('detailModal').addEventListener('cancel', e => {
+  e.preventDefault();
+  closeDetail();
+});
+$('detailModal').addEventListener('keydown', e => {
+  if(e.key !== 'Tab') return;
+  const controls = e.currentTarget.querySelectorAll('button:enabled, a[href], [tabindex="0"]');
+  const first = controls[0], last = controls[controls.length - 1];
+  if(document.activeElement === (e.shiftKey ? first : last)){
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  }
+});
 $('detailModal').addEventListener('click', e => { if(e.target.id === 'detailModal') closeDetail(); });
 window.addEventListener('resize', debounce(() => {
   const compact = isCompactLayout();

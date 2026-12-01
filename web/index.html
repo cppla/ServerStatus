@@ -6,7 +6,7 @@
     <meta name="description" content="云监控,ServerStatus中文版,ServerStatus,ServerStatus cppla" />
     <title>云监控</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-    <link rel="stylesheet" href="css/app.css?v=20261201-7" />
+    <link rel="stylesheet" href="css/app.css?v=20261201-8" />
 </head>
 <body>
     <header class="topbar">
@@ -196,18 +196,18 @@
     </main>
 
     <!-- 详情抽屉 -->
-    <div id="detailModal" class="modal-backdrop drawer-backdrop" style="display:none;">
-        <aside class="modal-box detail-drawer" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <dialog id="detailModal" class="modal-backdrop drawer-backdrop" aria-labelledby="detailTitle">
+        <div class="modal-box detail-drawer">
             <button class="modal-close" id="detailClose" aria-label="关闭">×</button>
             <h3 id="detailTitle" class="modal-title">节点详情</h3>
             <div id="detailContent" class="modal-content">加载中...</div>
-        </aside>
-    </div>
+        </div>
+    </dialog>
 
     <footer class="footer">
         <a href="https://github.com/cppla/ServerStatus" target="_blank" rel="noopener">ServerStatus中文版</a>
     </footer>
 
-    <script src="js/app.js?v=20261201-6" defer></script>
+    <script src="js/app.js?v=20261201-8" defer></script>
 </body>
 </html>

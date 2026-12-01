@@ -116,6 +116,53 @@ test('capacity uses decimal GB and identifies partially visible disks', async ({
 });
 
 for (const width of [1280, 390]) {
+  test(`node details keep and restore keyboard focus across updates at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    const online = { name: 'keyboard-node', online4: true, cpu: 10 };
+    const otherNodes = Array.from({ length: 9 }, (_, i) => ({ name: `node-${i}`, online6: true }));
+    await openWithStats(page, [{ name: 'offline-first' }, online, ...otherNodes]);
+
+    const list = page.locator(width === 390 ? '#serversCards' : '#serversBody');
+    const trigger = list.getByRole('button', { name: /keyboard-node/ });
+    const close = page.getByRole('button', { name: '关闭', exact: true });
+    const dialog = page.getByRole('dialog');
+    await expect(list.getByText('offline-first', { exact: true })).toBeVisible();
+    await page.locator('#sortDirection').focus();
+    await page.keyboard.press('Tab');
+    await expect(trigger).toBeFocused();
+
+    online.cpu = 20;
+    await page.evaluate(() => fetchData());
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toContainText(online.name);
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(close).toBeFocused();
+
+    online.cpu = 30;
+    await page.evaluate(() => fetchData());
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(close).toBeFocused();
+    await close.click();
+    await expect(trigger).toBeFocused();
+
+    const second = list.locator('[data-key]').filter({ hasText: 'node-0' });
+    await second.locator('.caps-traffic').click();
+    await expect(dialog).toContainText('node-0');
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(close).toBeFocused();
+    await close.click();
+    await expect(second.getByRole('button', { name: /node-0/ })).toBeFocused();
+  });
+
   test(`node status distinguishes offline, warnings and severe alerts at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 840 });
     const offline = {
