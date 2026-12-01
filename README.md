@@ -23,7 +23,7 @@ ADMIN_TOKEN='your-strong-token' docker compose -f docker-compose-server.yml up -
 # Docker Run
 wget -qO ~/serverstatus-config.json \
   --header='Accept: application/vnd.github.raw' \
-  'https://api.github.com/repos/cppla/ServerStatus/contents/server/config.json?ref=master'
+  'https://api.github.com/repos/cppla/ServerStatus/contents/server/config.json?ref=main'
 mkdir -p ~/serverstatus-data
 
 docker run -d --restart=always --name=serverstatus-server \
@@ -75,7 +75,7 @@ docker run -d --restart=always --name=serverstatus-client \
 ```bash
 # Shell Run
 wget -qO client-linux.py --header='Accept: application/vnd.github.raw' \
-  'https://api.github.com/repos/cppla/ServerStatus/contents/clients/client-linux.py?ref=master'
+  'https://api.github.com/repos/cppla/ServerStatus/contents/clients/client-linux.py?ref=main'
 nohup python3 client-linux.py SERVER=127.0.0.1 USER=s01 PASSWORD=USER_DEFAULT_PASSWORD >/dev/null 2>&1 &
 ```
 

@@ -20,7 +20,7 @@ service="/usr/lib/systemd/system"
 jq_file="${file}/jq"
 [[ ! -e ${jq_file} ]] && jq_file="/usr/bin/jq"
 
-github_prefix="https://raw.githubusercontent.com/cppla/ServerStatus/master"
+github_prefix="https://raw.githubusercontent.com/cppla/ServerStatus/main"
 
 NAME="ServerStatus"
 Green_font_prefix="\033[32m" && Red_font_prefix="\033[31m" && Red_background_prefix="\033[41;37m" && Font_color_suffix="\033[0m"
@@ -58,23 +58,23 @@ check_installed_client_status() {
 
 Download_Server_Status_server() {
   cd "/tmp" || exit 1
-  rm -rf "/tmp/ServerStatus-master" "/tmp/master.zip"
-  wget -N --no-check-certificate https://github.com/cppla/ServerStatus/archive/refs/heads/master.zip
-  [[ ! -e "master.zip" ]] && echo -e "${Error} ServerStatus 服务端下载失败 !" && exit 1
-  unzip master.zip
-  rm -rf master.zip
-  [[ ! -d "/tmp/ServerStatus-master" ]] && echo -e "${Error} ServerStatus 服务端解压失败 !" && exit 1
-  cd "/tmp/ServerStatus-master/server" || exit 1
+  rm -rf "/tmp/ServerStatus-main" "/tmp/main.zip"
+  wget -N --no-check-certificate https://github.com/cppla/ServerStatus/archive/refs/heads/main.zip
+  [[ ! -e "main.zip" ]] && echo -e "${Error} ServerStatus 服务端下载失败 !" && exit 1
+  unzip main.zip
+  rm -rf main.zip
+  [[ ! -d "/tmp/ServerStatus-main" ]] && echo -e "${Error} ServerStatus 服务端解压失败 !" && exit 1
+  cd "/tmp/ServerStatus-main/server" || exit 1
   go build -trimpath -ldflags="-s -w -X main.version=${sh_ver}" -o /tmp/serverstatus .
-  [[ ! -x "/tmp/serverstatus" ]] && echo -e "${Error} ServerStatus Go 服务端编译失败，请确认 Go 版本满足 go.mod !" && cd "${file_1}" && rm -rf "/tmp/ServerStatus-master" && exit 1
+  [[ ! -x "/tmp/serverstatus" ]] && echo -e "${Error} ServerStatus Go 服务端编译失败，请确认 Go 版本满足 go.mod !" && cd "${file_1}" && rm -rf "/tmp/ServerStatus-main" && exit 1
   cd "${file_1}" || exit 1
   mkdir -p "${server_file}" "${web_file}/json" "${plugin_file}"
   install -m 0755 /tmp/serverstatus "${server_file}/serverstatus"
-  [[ ! -e "${server_conf}" ]] && install -m 0644 "/tmp/ServerStatus-master/server/config.json" "${server_conf}"
-  cp -a "/tmp/ServerStatus-master/web/." "${web_file}/"
-  cp -a "/tmp/ServerStatus-master/plugin/." "${plugin_file}/"
+  [[ ! -e "${server_conf}" ]] && install -m 0644 "/tmp/ServerStatus-main/server/config.json" "${server_conf}"
+  cp -a "/tmp/ServerStatus-main/web/." "${web_file}/"
+  cp -a "/tmp/ServerStatus-main/plugin/." "${plugin_file}/"
   rm -f /tmp/serverstatus
-  rm -rf "/tmp/ServerStatus-master"
+  rm -rf "/tmp/ServerStatus-main"
   [[ ! -x "${server_file}/serverstatus" ]] && echo -e "${Error} ServerStatus Go 服务端安装失败 !" && exit 1
 }
 
