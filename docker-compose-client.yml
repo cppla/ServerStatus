@@ -8,6 +8,13 @@ services:
     restart: unless-stopped
     network_mode: host
     pid: host
+    volumes:
+      - type: bind
+        source: /etc/os-release
+        target: /run/host/os-release
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       SERVER: "${SERVER:-127.0.0.1}"
       # 注意：USER 会被 docker compose 在宿主机环境中先插值。

@@ -52,15 +52,10 @@ SERVER=127.0.0.1 USER=s01 PASSWORD=USER_DEFAULT_PASSWORD \
 docker compose -f docker-compose-client.yml up -d --force-recreate
 ```
 
-Linux 宿主机上可以额外挂载 `/etc/os-release`，让面板显示宿主机发行版。Compose 启动命令如下。
+客户端 Compose 默认将 Linux 宿主机的 `/etc/os-release` 只读挂载到容器内的 `/run/host/os-release`，用于在面板显示宿主机发行版。
 
 ```bash
-SERVER=127.0.0.1 USER=s01 PASSWORD=USER_DEFAULT_PASSWORD \
-docker compose -f docker-compose-client.yml -f docker-compose-client.host-os.yml up -d
-```
-
-```bash
-# Docker Run，包含可选的宿主机发行版挂载
+# Docker Run
 docker run -d --restart=always --name=serverstatus-client \
   --network=host --pid=host \
   --mount type=bind,source=/etc/os-release,target=/run/host/os-release,readonly \
@@ -70,7 +65,7 @@ docker run -d --restart=always --name=serverstatus-client \
   cppla/serverstatus:client
 ```
 
-如果宿主机缺少该文件，使用基础 Compose 配置，或在 `docker run` 中省略 `--mount` 行。此时客户端读取镜像内的发行版，面板显示 Alpine。
+如果宿主机缺少 `/etc/os-release`，容器会因挂载失败而无法启动。可以将 `source` 改为宿主机上已有的发行版文件（例如 `/usr/lib/os-release`），也可以移除该挂载（`docker run` 省略 `--mount` 行），让客户端上报镜像内的 Alpine。
 
 ```bash
 # Shell Run
@@ -382,7 +377,6 @@ tests/docker-smoke.sh
 # Compose 配置
 docker compose -f docker-compose-server.yml config
 docker compose -f docker-compose-client.yml config
-docker compose -f docker-compose-client.yml -f docker-compose-client.host-os.yml config
 ```
 
 发布客户端镜像时，使用 Buildx 一次构建并推送三个架构。

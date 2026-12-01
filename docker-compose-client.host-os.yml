@@ -1,9 +1,0 @@
-services:
-  serverstatus-client:
-    volumes:
-      - type: bind
-        source: /etc/os-release
-        target: /run/host/os-release
-        read_only: true
-        bind:
-          create_host_path: false
