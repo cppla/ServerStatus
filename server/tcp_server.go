@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sort"
 	"strings"
 	"time"
 )
@@ -97,6 +98,7 @@ func (s *AgentServer) handleConnection(conn net.Conn) {
 	if _, err := io.WriteString(conn, metadata.String()); err != nil {
 		return
 	}
+	legacyNames := legacyMonitorOrder(monitors)
 
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 	scanner := bufio.NewScanner(reader)
@@ -105,14 +107,24 @@ func (s *AgentServer) handleConnection(conn net.Conn) {
 		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 		line := strings.TrimSpace(scanner.Text())
 		switch {
+		case line == "monitors end":
+			// Only clients requesting a boundary receive it. Writes on this
+			// stream follow all the monitor records sent above.
+			if _, err := io.WriteString(conn, "monitors end\n"); err != nil {
+				return
+			}
 		case strings.HasPrefix(line, "update"):
 			body := strings.TrimSpace(strings.TrimPrefix(line, "update"))
-			var update AgentStats
+			// An omitted counter cannot establish a billing baseline. Zero can.
+			update := AgentStats{NetworkIn: -1, NetworkOut: -1}
 			if err := json.Unmarshal([]byte(body), &update); err != nil {
 				if s.app.agentPong(username, connectionID) {
 					_, _ = io.WriteString(conn, "1\n")
 				}
 				continue
+			}
+			if len(legacyNames) != 0 {
+				update.MonitorResults = legacyMonitorResults(legacyNames, update.Custom)
 			}
 			if !s.app.updateAgent(username, connectionID, update) {
 				return
@@ -129,6 +141,39 @@ func (s *AgentServer) handleConnection(conn net.Conn) {
 			}
 		}
 	}
+}
+
+// Official legacy clients serialize their configured names in sorted order.
+// Use the exact names from this handshake when one contains the separator.
+func legacyMonitorOrder(monitors []MonitorConfig) []string {
+	for _, monitor := range monitors {
+		if strings.Contains(monitor.Name, ";") {
+			names := make([]string, len(monitors))
+			for i, entry := range monitors {
+				names[i] = entry.Name
+			}
+			sort.Strings(names)
+			return names
+		}
+	}
+	return nil
+}
+
+func legacyMonitorResults(names []string, custom string) [][2]string {
+	var results [][2]string
+	for i, name := range names {
+		rest, ok := strings.CutPrefix(custom, name+"=")
+		if !ok {
+			return nil
+		}
+		value, remaining, more := strings.Cut(rest, ";")
+		if more != (i+1 < len(names)) {
+			return nil
+		}
+		results = append(results, [2]string{name, value})
+		custom = remaining
+	}
+	return results
 }
 
 func remoteFamily(address net.Addr) int {
@@ -171,6 +216,7 @@ func (a *App) connectAgent(username, password string, conn net.Conn, family int)
 	node.Connected = true
 	node.Connection = conn
 	node.ConnectionID = id
+	node.OfflineDue = time.Time{}
 	node.Family = family
 	node.HasUpdate = false
 	node.Pong = false
@@ -182,7 +228,7 @@ func (a *App) connectAgent(username, password string, conn net.Conn, family int)
 func (a *App) disconnectAgent(username string, conn net.Conn, connectionID uint64) {
 	a.nodeMu.Lock()
 	node := a.nodes[username]
-	if node == nil || node.ConnectionID != connectionID || node.Connection != conn {
+	if node == nil || !node.Connected || node.ConnectionID != connectionID || node.Connection != conn {
 		a.nodeMu.Unlock()
 		return
 	}
@@ -192,19 +238,8 @@ func (a *App) disconnectAgent(username string, conn net.Conn, connectionID uint6
 	node.Online6 = false
 	node.HasUpdate = false
 	node.Pong = false
+	a.scheduleOfflineCheck(node)
 	a.nodeMu.Unlock()
-	time.AfterFunc(25*time.Second, func() {
-		if a.ctx.Err() != nil {
-			return
-		}
-		a.nodeMu.RLock()
-		current := a.nodes[username]
-		stillOffline := current != nil && !current.Connected && current.ConnectionID == connectionID
-		a.nodeMu.RUnlock()
-		if stillOffline {
-			a.evaluateWatchdogs(username, true)
-		}
-	})
 }
 
 func (a *App) updateAgent(username string, connectionID uint64, update AgentStats) bool {
@@ -223,6 +258,9 @@ func (a *App) updateAgent(username string, connectionID uint64, update AgentStat
 	node.Stats = update
 	node.HasUpdate = true
 	node.LastUpdate = time.Now()
+	period := trafficPeriodStart(node.LastUpdate, node.Config.MonthStart)
+	node.TrafficIn.update(update.NetworkIn, update.Uptime, period, node.LastUpdate)
+	node.TrafficOut.update(update.NetworkOut, update.Uptime, period, node.LastUpdate)
 	a.nodeMu.Unlock()
 	a.evaluateWatchdogs(username, false)
 	return true

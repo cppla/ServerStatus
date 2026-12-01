@@ -104,22 +104,109 @@ veth123: 8000 8 0 0 0 0 0 0 8000 8 0 0 0 0 0 0
         for filename in ("client-linux.py", "client-psutil.py"):
             with self.subTest(client=filename):
                 client = load_client(filename)
-                state = client["update_net_speed"].__globals__["netSpeed"]
-                state.update({"clock": 0.0, "diff": 0.0, "avgrx": 0, "avgtx": 0, "netrx": 0, "nettx": 0})
+                speed = client['update_net_speed']
+                self.assertEqual(speed({1: (1000, 1000)}, 100.0), (0, 0))
+                self.assertEqual(speed({1: (1400, 1300)}, 102.0), (200, 150))
+                self.assertEqual(speed({1: (10, 1500)}, 103.0), (0, 200))
+                self.assertEqual(speed({1: (5, 4)}, 104.0), (0, 0))
 
-                self.assertEqual(client["update_net_speed"](1000, 1000, 100.0), (0, 0))
-                self.assertEqual(client["update_net_speed"](1400, 1300, 102.0), (200, 150))
-                self.assertEqual(client["update_net_speed"](10, 1500, 103.0), (0, 200))
-                self.assertEqual(client["update_net_speed"](5, 4, 104.0), (0, 0))
+    def test_loss_rate_uses_short_windows_and_keeps_default_warmup(self):
+        class EndOfSamples(Exception):
+            pass
 
-    def test_os_detection_uses_linux_distribution_id(self):
-        os_release = 'NAME="Alpine Linux"\nID=alpine\nVERSION_ID=3.22\n'
         for filename in ("client-linux.py", "client-psutil.py"):
-            with self.subTest(client=filename):
-                client = load_client(filename)
-                with mock.patch.object(client["platform"], "system", return_value="Linux"), \
-                        mock.patch("builtins.open", mock.mock_open(read_data=os_release)):
-                    self.assertEqual(client["get_os_name"](), "alpine")
+            for window in (10, 30, 100):
+                with self.subTest(client=filename, window=window):
+                    client = load_client(filename)
+                    probe = client["_ping_thread"]
+                    observations = []
+                    attempts = [TimeoutError()] * 40 + [mock.Mock()] * 5
+
+                    def after_probe(_interval):
+                        observations.append(client["lostRate"]["10010"])
+                        if len(observations) == len(attempts):
+                            raise EndOfSamples
+
+                    with mock.patch.dict(probe.__globals__, PING_PACKET_HISTORY_LEN=window), \
+                            mock.patch.object(client["socket"], "create_connection", side_effect=attempts), \
+                            mock.patch.object(client["time"], "sleep", side_effect=after_probe), \
+                            self.assertRaises(EndOfSamples):
+                        probe("::1", "10010", 80)
+
+                    warmup = min(31, window)
+                    self.assertEqual(observations[:warmup - 1], [0] * (warmup - 1))
+                    self.assertEqual(observations[warmup - 1:40], [1] * (41 - warmup))
+                    self.assertAlmostEqual(observations[-1], 1 - 5 / min(45, window))
+
+    def test_alternate_ip_probe_repeats_with_three_second_reports(self):
+        for filename in ("client-linux.py", "client-psutil.py"):
+            for family in (4, 6):
+                with self.subTest(client=filename, family=family):
+                    client = load_client(filename)
+                    update = client["update_network_status"]
+                    next_check = 0
+                    observed = {}
+                    with mock.patch.dict(update.__globals__, get_network=mock.Mock(side_effect=[True, False, True])):
+                        for now in range(0, 27, 3):
+                            report = {}
+                            with mock.patch.object(client["time"], "monotonic", return_value=now):
+                                next_check = update(report, family, next_check)
+                            if report:
+                                observed[now] = report
+                    key = "online" + str(family)
+                    self.assertEqual(observed, {0: {key: True}, 12: {key: False}, 24: {key: True}})
+
+    def test_psutil_disk_io_survives_missing_counters_without_reading_processes(self):
+        class EndOfSamples(Exception):
+            pass
+
+        client = load_client("client-psutil.py")
+        counter = namedtuple("Disk", "read_bytes write_bytes")
+        process = mock.MagicMock()
+        process.io_counters.return_value = counter(0, 0)
+        process.cmdline.side_effect = getattr(client["psutil"], "AccessDenied", PermissionError)()
+        samples = [{"sda": counter(100, 200)}, {"sda": counter(115, 240)}, PermissionError(), None,
+                   {"sda": counter(300, 400)}, {"sda": counter(330, 5)}, {"sda": counter(331, 15)}]
+        observed = []
+
+        def after_sample(_interval):
+            observed.append((client["diskIO"]["read"], client["diskIO"]["write"]))
+            if len(observed) == len(samples):
+                raise EndOfSamples
+
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.dict(client["_disk_io"].__globals__, linux_disk_devices=lambda: {"sda"}), \
+                mock.patch.object(client["psutil"], "Error", RuntimeError, create=True), \
+                mock.patch.object(client["psutil"], "process_iter", return_value=[process], create=True) as processes, \
+                mock.patch.object(client["psutil"], "disk_io_counters", side_effect=samples, create=True), \
+                mock.patch.object(client["time"], "sleep", side_effect=after_sample), \
+                self.assertRaises(EndOfSamples):
+            client["_disk_io"]()
+        processes.assert_not_called()
+        self.assertEqual(observed, [(0, 0), (15, 40), (0, 0), (0, 0), (0, 0), (30, 0), (1, 10)])
+
+    def test_os_detection_prefers_host_release_and_falls_back_to_local_release(self):
+        host_path = '/run/host/os-release'
+        local_path = '/etc/os-release'
+        local_release = 'NAME="Alpine Linux"\nID=alpine\n'
+        cases = (
+            ({host_path: 'ID="debian"\n', local_path: local_release}, 'debian'),
+            ({local_path: local_release}, 'alpine'),
+            ({host_path: 'NAME=Debian\n', local_path: local_release}, 'alpine'),
+            ({}, 'linux'),
+        )
+        for filename in ("client-linux.py", "client-psutil.py"):
+            client = load_client(filename)
+            for files, expected in cases:
+                with self.subTest(client=filename, files=files):
+                    def open_release(path, **kwargs):
+                        if path not in files:
+                            raise FileNotFoundError(path)
+                        return mock.mock_open(read_data=files[path])()
+
+                    with mock.patch.object(client["platform"], "system", return_value="Linux"), \
+                            mock.patch("builtins.open", side_effect=open_release):
+                        self.assertEqual(client["get_os_name"](), expected)
 
     def test_os_detection_has_platform_fallbacks(self):
         psutil_client = load_client("client-psutil.py")

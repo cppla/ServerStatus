@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -41,14 +42,38 @@ func TestWatchdogLegacyRulesEvaluate(t *testing.T) {
 		"tcp_count>600&type='Oracle'",
 		"(network_out-last_network_out)/1024/1024/1024>18&(username='aliyun1'|username='aliyun2')",
 	}
-	for index, rule := range rules {
-		compiled, err := compileWatchdog(WatchdogConfig{Name: "test", Rule: rule, Interval: 1}, index)
+	for _, rule := range rules {
+		compiled, err := compileWatchdog(WatchdogConfig{Name: "test", Rule: rule, Interval: 1})
 		if err != nil {
 			t.Fatalf("rule %q: %v", rule, err)
 		}
 		environment := watchdogEnvironment(ServerConfig{Username: "aliyun1", Type: "Oracle"}, AgentStats{MemoryTotal: 2_000_000, MemoryUsed: 1_900_000, TCPCount: 700, NetworkOut: 30 << 30}, false, false, 0, 0)
 		if _, err := expr.Run(compiled.Program, environment); err != nil {
 			t.Fatalf("run %q: %v", rule, err)
+		}
+	}
+}
+
+func TestDuplicateMonitorDisplayNamesPreserveConfiguredNamesAndTargets(t *testing.T) {
+	names := []string{"web", "web", "web (2)", "web", "web (2)", "独立"}
+	want := []string{"web", "web (3)", "web (2)", "web (4)", "web (2) (2)", "独立"}
+	doc := minimalTestConfig()
+	var monitors []any
+	for i, name := range names {
+		monitors = append(monitors, map[string]any{"name": name, "host": fmt.Sprintf("http://localhost:%d", 8000+i), "type": "http"})
+	}
+	doc["monitors"] = monitors
+	normalized, runtime, apiErr := normalizeConfig(doc)
+	if apiErr != nil {
+		t.Fatal(apiErr)
+	}
+	if len(runtime.Monitors) != len(names) {
+		t.Fatalf("got %d monitors, want %d", len(runtime.Monitors), len(names))
+	}
+	for i, monitor := range runtime.Monitors {
+		item := normalized["monitors"].([]any)[i].(map[string]any)
+		if monitor.Name != want[i] || item["name"] != names[i] || monitor.Host != item["host"] {
+			t.Fatalf("monitor %d: configured %#v, runtime %#v", i, item, monitor)
 		}
 	}
 }

@@ -156,3 +156,20 @@ func TestHTTPRejectsInvalidAndOversizedBodies(t *testing.T) {
 		t.Fatalf("invalid watchdog: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
+
+func TestNumericMonitorNameReturnsUpdatedItem(t *testing.T) {
+	app := newTestApp(t, minimalTestConfig())
+	router := app.router()
+	create := performRequest(router, http.MethodPost, "/api/monitors", `{"name":"second","host":"localhost:80","type":"tcp"}`, "test-token")
+	if create.Code != http.StatusCreated {
+		t.Fatal(create.Body.String())
+	}
+	response := performRequest(router, http.MethodPut, "/api/monitors/0", `{"name":"1","host":"localhost:99","type":"tcp"}`, "test-token")
+	var result struct {
+		Monitor MonitorConfig
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK ||
+		result.Monitor.Name != "1" || result.Monitor.Host != "localhost:99" || result.Monitor.Interval != 600 {
+		t.Fatalf("numeric name update: status=%d body=%s", response.Code, response.Body.String())
+	}
+}

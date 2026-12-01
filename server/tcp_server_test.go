@@ -5,10 +5,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestLegacyMonitorResultsUseConfiguredNames(t *testing.T) {
+	monitors := []MonitorConfig{{Name: "payments;asia"}, {Name: "a=12;b"}, {Name: "backup"}}
+	names := legacyMonitorOrder(monitors)
+	got := legacyMonitorResults(names, "a=12;b=3;backup=failed;payments;asia=0ms")
+	want := [][2]string{{"a=12;b", "3"}, {"backup", "failed"}, {"payments;asia", "0ms"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("decoded monitor results: %v", got)
+	}
+	if got := legacyMonitorResults(names, "custom-probe=4"); got != nil {
+		t.Fatalf("unexpected data should retain the original custom string: %v", got)
+	}
+}
 
 func TestAgentProtocolAndTrafficState(t *testing.T) {
 	app := newTestApp(t, minimalTestConfig())
@@ -36,6 +50,10 @@ func TestAgentProtocolAndTrafficState(t *testing.T) {
 	if _, err := fmt.Fprintln(connection, "pong on"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := fmt.Fprintln(connection, `update {"network_in":0}`); err != nil {
+		t.Fatal(err)
+	}
+	readContains(t, reader, "0")
 	online6 := true
 	update := AgentStats{
 		Uptime: 90061, Load1: 1.25, Load5: 1, Load15: 0.75, CPU: 33.5, CPUCores: 4, CPUModel: "Test CPU",
@@ -57,6 +75,10 @@ func TestAgentProtocolAndTrafficState(t *testing.T) {
 		return server["online4"] == true && server["online6"] == true && server["cpu_model"] == "Test CPU" && server["uptime"] == "1 天"
 	})
 
+	current := app.SnapshotStats()["servers"].([]any)[0].(map[string]any)
+	if current["last_network_in"] != int64(0) || current["last_network_out"] != int64(2_000_000) {
+		t.Fatalf("explicit zero and omitted counters were not distinguished: %#v", current)
+	}
 	result, apiErr := app.ResetTraffic("s01")
 	if apiErr != nil {
 		t.Fatal(apiErr)
@@ -64,6 +86,18 @@ func TestAgentProtocolAndTrafficState(t *testing.T) {
 	stats := result["stats"].(map[string]any)
 	if stats["last_network_in"] != int64(1_000_000) {
 		t.Fatalf("traffic reset result: %#v", stats)
+	}
+	if _, err := fmt.Fprintln(connection, `update {"network_out":2100000}`); err != nil {
+		t.Fatal(err)
+	}
+	readContains(t, reader, "0")
+	result, apiErr = app.ResetTraffic("s01")
+	if apiErr != nil {
+		t.Fatal(apiErr)
+	}
+	stats = result["stats"].(map[string]any)
+	if stats["last_network_in"] != int64(1_000_000) || stats["last_network_out"] != int64(2_100_000) {
+		t.Fatalf("partial report cleared an unavailable counter: %#v", stats)
 	}
 
 	duplicate, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
@@ -117,4 +151,44 @@ func readContains(t *testing.T, reader *bufio.Reader, expected string) string {
 		t.Fatalf("expected %q in %q", expected, line)
 	}
 	return line
+}
+
+func TestMonitorBoundaryFollowsAllRecordsAndDisablesUpdateReplies(t *testing.T) {
+	doc := minimalTestConfig()
+	var monitors []any
+	for i := 0; i < 20; i++ {
+		monitors = append(monitors, map[string]any{
+			"name": fmt.Sprintf("monitor-%d", i), "host": "https://example.org", "interval": 60, "type": "https",
+		})
+	}
+	doc["monitors"] = monitors
+	app := newTestApp(t, doc)
+	client, server := net.Pipe()
+	defer client.Close()
+	go NewAgentServer(app).handleConnection(server)
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	reader := bufio.NewReader(client)
+	readContains(t, reader, "Authentication required")
+	_, _ = fmt.Fprintln(client, "s01:secret")
+	readContains(t, reader, "Authentication successful")
+	readContains(t, reader, "You are connecting via: IPv4")
+	if _, err := fmt.Fprint(client, "pong on\nmonitors end\npong off\n"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range monitors {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record struct{ Monitor int }
+		if err := json.Unmarshal([]byte(line), &record); err != nil || record.Monitor != i {
+			t.Fatalf("monitor %d: %q (%v)", i, line, err)
+		}
+	}
+	readContains(t, reader, "monitors end")
+	// The second boundary confirms that the update produced no pending ACK.
+	if _, err := fmt.Fprint(client, "update {\"cpu\":42}\nmonitors end\n"); err != nil {
+		t.Fatal(err)
+	}
+	readContains(t, reader, "monitors end")
 }

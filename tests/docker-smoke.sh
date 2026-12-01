@@ -29,9 +29,14 @@ trap cleanup EXIT INT TERM HUP
 
 cp "$ROOT/tests/fixtures/config.json" "$TEST_DIR/config.json"
 mkdir -p "$TEST_DIR/data"
+printf 'ID=debian\n' > "$TEST_DIR/os-release"
 
 docker run --rm --entrypoint python3 "$CLIENT_IMAGE" -c \
-  'import platform, psutil; assert psutil.cpu_count(); print(platform.machine(), psutil.__version__)'
+  'import platform, psutil, runpy
+assert psutil.cpu_count()
+for client in ("client-linux.py", "client-psutil.py"):
+    assert runpy.run_path("/app/" + client)["get_os_name"]() == "alpine"
+print(platform.machine(), psutil.__version__)'
 
 docker_os=$(docker info --format '{{.OperatingSystem}}')
 if printf '%s' "$docker_os" | grep -q 'Docker Desktop'; then
@@ -77,6 +82,7 @@ if [ "$mode" = host ]; then
     --name "$CLIENT_NAME" \
     --network host \
     --pid host \
+    --mount "type=bind,source=$TEST_DIR/os-release,target=/run/host/os-release,readonly" \
     -e SERVER=127.0.0.1 \
     -e PORT="$AGENT_PORT" \
     -e USER=s01 \
@@ -90,11 +96,12 @@ if [ "$mode" = host ]; then
     -e PROBEPORT="$HTTP_PORT" \
     "$CLIENT_IMAGE" >/dev/null
 else
-  echo "Docker Desktop: host networking unavailable; using bridge fallback locally."
+  echo "Docker Desktop: using an isolated bridge for the local protocol test."
   docker run -d \
     --name "$CLIENT_NAME" \
     --network "$NETWORK" \
     --pid host \
+    --mount "type=bind,source=$TEST_DIR/os-release,target=/run/host/os-release,readonly" \
     -e SERVER="$SERVER_NAME" \
     -e PORT=35601 \
     -e USER=s01 \
@@ -121,7 +128,7 @@ node = next(item for item in document.get("servers", []) if item.get("name") == 
 assert node.get("online4") or node.get("online6")
 assert int(node.get("cpu_cores") or 0) > 0
 assert str(node.get("cpu_model") or "").strip()
-assert node.get("os") == "alpine"
+assert node.get("os") == "debian"
 assert int(node.get("network_in") or 0) > 0
 assert int(node.get("network_out") or 0) > 0
 ' 2>/dev/null; then

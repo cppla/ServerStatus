@@ -3,9 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"os"
@@ -28,20 +32,21 @@ type Options struct {
 }
 
 type NodeState struct {
-	Config         ServerConfig
-	Connected      bool
-	Connection     net.Conn
-	ConnectionID   uint64
-	Family         int
-	Online4        bool
-	Online6        bool
-	Stats          AgentStats
-	HasUpdate      bool
-	LastNetworkIn  int64
-	LastNetworkOut int64
-	LastUpdate     time.Time
-	AlarmLast      map[string]time.Time
-	Pong           bool
+	Config       ServerConfig
+	Connected    bool
+	Connection   net.Conn
+	ConnectionID uint64
+	Family       int
+	Online4      bool
+	Online6      bool
+	Stats        AgentStats
+	HasUpdate    bool
+	TrafficIn    trafficCounter
+	TrafficOut   trafficCounter
+	LastUpdate   time.Time
+	AlarmLast    map[string]time.Time
+	OfflineDue   time.Time
+	Pong         bool
 }
 
 type App struct {
@@ -102,14 +107,38 @@ func (a *App) Close() {
 	_ = a.PersistStats()
 }
 
+// Capture the document and its revision under the same lock. Identical config
+// contents can belong to a newly created node after an intervening deletion.
+type configSnapshot struct {
+	document   ConfigDocument
+	revision   string
+	generation uint64
+}
+
+func (a *App) configRevision(generation uint64) string {
+	return fmt.Sprintf("%x-%x", a.startedAt.UnixNano(), generation)
+}
+
+func (a *App) checkConfigRevision(expected string) *APIError {
+	if expected != "" && expected != a.configRevision(a.generation.Load()) {
+		return &APIError{Status: 412, Message: "configuration has changed; refresh before editing"}
+	}
+	return nil
+}
+
 func (a *App) ConfigSnapshot() ConfigDocument {
+	return a.versionedConfig().document
+}
+
+func (a *App) versionedConfig() configSnapshot {
 	a.configMu.RLock()
 	defer a.configMu.RUnlock()
 	clone, err := cloneDocument(a.document)
 	if err != nil {
 		panic(err)
 	}
-	return clone
+	generation := a.generation.Load()
+	return configSnapshot{clone, a.configRevision(generation), generation}
 }
 
 func (a *App) RuntimeSnapshot() RuntimeConfig {
@@ -124,35 +153,42 @@ func (a *App) RuntimeSnapshot() RuntimeConfig {
 }
 
 func (a *App) ReplaceConfig(input ConfigDocument) (ConfigDocument, *APIError) {
-	a.mutationMu.Lock()
-	defer a.mutationMu.Unlock()
-	normalized, runtime, apiErr := normalizeConfig(input)
-	if apiErr != nil {
-		return nil, apiErr
-	}
-	if err := writeConfig(a.opts.ConfigPath, normalized); err != nil {
-		return nil, &APIError{Status: 500, Message: "config could not be written", Details: map[string]any{"error": err.Error()}}
-	}
-	a.applyValidatedConfig(normalized, runtime, true)
-	return a.ConfigSnapshot(), nil
+	state, err := a.replaceConfig(input, "")
+	return state.document, err
 }
 
-func (a *App) MutateConfig(mutate func(ConfigDocument) *APIError) (ConfigDocument, *APIError) {
+func (a *App) replaceConfig(input ConfigDocument, revision string) (configSnapshot, *APIError) {
 	a.mutationMu.Lock()
 	defer a.mutationMu.Unlock()
-	doc := a.ConfigSnapshot()
-	if apiErr := mutate(doc); apiErr != nil {
-		return nil, apiErr
+	if err := a.checkConfigRevision(revision); err != nil {
+		return configSnapshot{}, err
 	}
+	return a.saveConfigLocked(input)
+}
+
+func (a *App) mutateConfig(revision string, mutate func(ConfigDocument) *APIError) (configSnapshot, *APIError) {
+	a.mutationMu.Lock()
+	defer a.mutationMu.Unlock()
+	if err := a.checkConfigRevision(revision); err != nil {
+		return configSnapshot{}, err
+	}
+	doc := a.ConfigSnapshot()
+	if err := mutate(doc); err != nil {
+		return configSnapshot{}, err
+	}
+	return a.saveConfigLocked(doc)
+}
+
+func (a *App) saveConfigLocked(doc ConfigDocument) (configSnapshot, *APIError) {
 	normalized, runtime, apiErr := normalizeConfig(doc)
 	if apiErr != nil {
-		return nil, apiErr
+		return configSnapshot{}, apiErr
 	}
 	if err := writeConfig(a.opts.ConfigPath, normalized); err != nil {
-		return nil, &APIError{Status: 500, Message: "config could not be written", Details: map[string]any{"error": err.Error()}}
+		return configSnapshot{}, &APIError{Status: 500, Message: "config could not be written", Details: map[string]any{"error": err.Error()}}
 	}
 	a.applyValidatedConfig(normalized, runtime, true)
-	return a.ConfigSnapshot(), nil
+	return a.versionedConfig(), nil
 }
 
 func (a *App) ReloadConfig() *APIError {
@@ -177,12 +213,21 @@ func (a *App) applyValidatedConfig(doc ConfigDocument, runtime RuntimeConfig, di
 	connections := make([]net.Conn, 0)
 	for _, server := range runtime.Servers {
 		node := &NodeState{Config: server, AlarmLast: make(map[string]time.Time)}
-		if old := oldNodes[server.Username]; old != nil && sameServerIdentity(old.Config, server) {
-			node.LastNetworkIn = old.LastNetworkIn
-			node.LastNetworkOut = old.LastNetworkOut
+		old := oldNodes[server.Username]
+		if old != nil {
+			node.TrafficIn = old.TrafficIn
+			node.TrafficOut = old.TrafficOut
+			copyWatchdogCooldowns(node.AlarmLast, old.AlarmLast, runtime.Watchdogs)
+			if !server.Disabled && !old.Config.Disabled {
+				node.OfflineDue = old.OfflineDue
+				if disconnect && old.Connected {
+					a.scheduleOfflineCheck(node)
+				}
+			}
+		}
+		if old != nil && sameServerIdentity(old.Config, server) {
 			node.Stats = old.Stats
 			node.HasUpdate = old.HasUpdate
-			node.AlarmLast = old.AlarmLast
 			if !disconnect {
 				node.Connected = old.Connected
 				node.Connection = old.Connection
@@ -231,13 +276,17 @@ func (a *App) disconnectAll(reason string) {
 	a.nodeMu.Lock()
 	connections := make([]net.Conn, 0)
 	for _, node := range a.nodes {
+		if node.Connected {
+			// On startup a previously connected agent gets a fresh reconnect grace period.
+			node.OfflineDue = time.Now().Add(offlineGrace)
+		}
 		if node.Connection != nil {
 			connections = append(connections, node.Connection)
 			node.Connection = nil
-			node.Connected = false
-			node.Online4 = false
-			node.Online6 = false
 		}
+		node.Connected = false
+		node.Online4 = false
+		node.Online6 = false
 	}
 	a.nodeMu.Unlock()
 	for _, conn := range connections {
@@ -264,33 +313,56 @@ func (a *App) statsLoop() {
 }
 
 func (a *App) SnapshotStats() map[string]any {
-	result := a.snapshotStats()
+	result := a.snapshotStats(false)
 	if a.reloadPending.Swap(false) {
 		result["reload"] = true
 	}
 	return result
 }
 
-func (a *App) snapshotStats() map[string]any {
-	runtime := a.RuntimeSnapshot()
+func (a *App) snapshotStats(persist bool) map[string]any {
+	a.configMu.RLock()
+	runtime := a.runtime
+	a.nodeMu.RLock()
+	a.configMu.RUnlock()
+	defer a.nodeMu.RUnlock()
+	return a.snapshotStatsLocked(runtime, persist)
+}
+
+// The caller holds nodeMu so all rows and their durable state describe one snapshot.
+func (a *App) snapshotStatsLocked(runtime RuntimeConfig, persist bool) map[string]any {
 	now := time.Now()
 	servers := make([]any, 0, len(runtime.Servers))
-	a.nodeMu.Lock()
+	var saved map[string]persistedNode
+	if persist {
+		saved = make(map[string]persistedNode, len(runtime.Servers))
+	}
 	for _, server := range runtime.Servers {
-		if server.Disabled {
-			continue
-		}
 		node := a.nodes[server.Username]
 		if node == nil {
 			continue
 		}
+		if persist {
+			saved[trafficNodeID(server.Username)] = persistedNode{
+				In: node.TrafficIn, Out: node.TrafficOut, OS: node.Stats.OS, CPUModel: node.Stats.CPUModel,
+				AlarmLast: maps.Clone(node.AlarmLast), AwaitReconnect: node.Connected || !node.OfflineDue.IsZero(),
+			}
+		}
+		if server.Disabled {
+			continue
+		}
+		period := trafficPeriodStart(now, server.MonthStart)
+		monthIn, monthOut := node.TrafficIn.usage(period), node.TrafficOut.usage(period)
 		base := map[string]any{
 			"name": server.Name, "type": server.Type, "host": server.Host, "location": server.Location,
 			"online4": false, "online6": false,
+			"network_in": node.TrafficIn.Last, "network_out": node.TrafficOut.Last,
+			"month_network_in": monthIn, "month_network_out": monthOut,
+			"last_network_in": node.TrafficIn.Last - monthIn, "last_network_out": node.TrafficOut.Last - monthOut,
+			"traffic_period_in": node.TrafficIn.Period, "traffic_period_out": node.TrafficOut.Period,
 		}
 		if node.Connected && node.HasUpdate {
 			s := node.Stats
-			updateTrafficBaselines(node, s.NetworkIn, s.NetworkOut, monthResetWindow(now, server.MonthStart))
 			base["online4"] = node.Online4
 			base["online6"] = node.Online6
 			base["uptime"] = formatUptime(s.Uptime)
@@ -300,29 +372,34 @@ func (a *App) snapshotStats() map[string]any {
 			base["tcp_count"], base["udp_count"] = s.TCPCount, s.UDPCount
 			base["process_count"], base["thread_count"] = s.ProcessCount, s.ThreadCount
 			base["network_rx"], base["network_tx"] = s.NetworkRX, s.NetworkTX
-			base["network_in"], base["network_out"] = s.NetworkIn, s.NetworkOut
 			base["cpu"], base["cpu_cores"], base["cpu_model"] = int(s.CPU), s.CPUCores, s.CPUModel
 			base["memory_total"], base["memory_used"] = s.MemoryTotal, s.MemoryUsed
 			base["swap_total"], base["swap_used"] = s.SwapTotal, s.SwapUsed
 			base["hdd_total"], base["hdd_used"] = s.HDDTotal, s.HDDUsed
-			base["last_network_in"] = trafficBaseline(s.NetworkIn, node.LastNetworkIn)
-			base["last_network_out"] = trafficBaseline(s.NetworkOut, node.LastNetworkOut)
+			if s.HDDIncomplete {
+				base["hdd_incomplete"] = true
+			}
 			base["io_read"], base["io_write"] = s.IORead, s.IOWrite
 			base["custom"], base["os"] = s.Custom, s.OS
+			if len(s.MonitorResults) > 0 {
+				base["monitor_results"] = s.MonitorResults
+			}
 		} else {
-			base["last_network_in"] = node.LastNetworkIn
-			base["last_network_out"] = node.LastNetworkOut
 			base["os"] = node.Stats.OS
 			base["cpu_model"] = node.Stats.CPUModel
 		}
 		servers = append(servers, base)
 	}
-	a.nodeMu.Unlock()
-
 	result := map[string]any{
 		"servers":  servers,
 		"sslcerts": a.sslSnapshot(runtime.SSLCerts, now),
 		"updated":  strconv.FormatInt(now.Unix(), 10),
+	}
+	if persist {
+		result["node_state"] = saved
+		if alarms := a.sslAlarmSnapshot(); len(alarms) > 0 {
+			result["ssl_alarm_state"] = alarms
+		}
 	}
 	return result
 }
@@ -330,32 +407,101 @@ func (a *App) snapshotStats() map[string]any {
 func (a *App) PersistStats() error {
 	a.persistMu.Lock()
 	defer a.persistMu.Unlock()
-	return writeStatsFile(a.opts.StatsPath, a.snapshotStats())
+	return writeStatsFile(a.opts.StatsPath, a.snapshotStats(true))
 }
 
-func monthResetWindow(now time.Time, monthStart int) bool {
-	return now.Day() == clamp(monthStart, 1, 28) && now.Hour() == 0 && now.Minute() < 5
-}
-
-func trafficBaseline(current, baseline int64) int64 {
-	if current == 0 || baseline == 0 {
-		return current
+func trafficPeriodStart(at time.Time, monthStart int) string {
+	day := clamp(monthStart, 1, 28)
+	year, month, today := at.Date()
+	if today < day {
+		month--
 	}
-	return baseline
+	return time.Date(year, month, day, 0, 0, 0, 0, at.Location()).Format(time.DateOnly)
 }
 
-func updateTrafficBaselines(node *NodeState, currentIn, currentOut int64, reset bool) {
-	if reset {
-		node.LastNetworkIn = currentIn
-		node.LastNetworkOut = currentOut
+type trafficCounter struct {
+	Last       int64     `json:"last"`
+	Used       int64     `json:"used"`
+	Period     string    `json:"period"`
+	Uptime     int64     `json:"uptime,omitempty"`
+	ObservedAt time.Time `json:"observed_at,omitzero"`
+}
+
+func (b *trafficCounter) update(current, uptime int64, period string, now time.Time) {
+	if current < 0 {
 		return
 	}
-	if node.LastNetworkIn == 0 || (currentIn != 0 && node.LastNetworkIn > currentIn) {
-		node.LastNetworkIn = currentIn
+	if b.Period == "" && (b.Last > 0 || b.Used > 0) {
+		// Preserve an undated legacy record in the first observed period.
+		b.Period = period
 	}
-	if node.LastNetworkOut == 0 || (currentOut != 0 && node.LastNetworkOut > currentOut) {
-		node.LastNetworkOut = currentOut
+	if period > b.Period {
+		b.Used, b.Period = 0, period
+	} else {
+		delta := max64(0, current-b.Last)
+		if b.rebooted(current, uptime, now) {
+			delta = current
+		}
+		b.Used += min(delta, math.MaxInt64-b.Used)
 	}
+	b.Last, b.Uptime, b.ObservedAt = current, uptime, now
+}
+
+func (b trafficCounter) rebooted(current, uptime int64, now time.Time) bool {
+	if uptime <= 0 {
+		return false
+	}
+	if current < b.Last && uptime < b.Uptime {
+		return true
+	}
+	if b.ObservedAt.IsZero() || now.Before(b.ObservedAt) {
+		return false
+	}
+	// If this boot started after the previous reading, all of its bytes belong
+	// to the new boot, even if the new counter has already caught up. Client
+	// uptime is sampled in whole seconds and can drift slightly from our clock.
+	const tolerance = 2
+	elapsed := int64(now.Sub(b.ObservedAt) / time.Second)
+	return elapsed-uptime > tolerance ||
+		(b.Uptime-uptime > tolerance && uptime-elapsed <= tolerance)
+}
+
+func (b trafficCounter) usage(period string) int64 {
+	if b.Period != "" && period > b.Period {
+		return 0
+	}
+	return b.Used
+}
+
+type persistedNode struct {
+	In             trafficCounter       `json:"in"`
+	Out            trafficCounter       `json:"out"`
+	OS             string               `json:"os,omitempty"`
+	CPUModel       string               `json:"cpu_model,omitempty"`
+	AlarmLast      map[string]time.Time `json:"watchdog_last,omitempty"`
+	AwaitReconnect bool                 `json:"await_reconnect,omitempty"`
+}
+
+func trafficNodeID(username string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("serverstatus:traffic:v1\x00"+username)))
+}
+
+func legacyTrafficCounter(saved map[string]any, direction, legacyPeriod string) trafficCounter {
+	value, hasBaseline := saved["last_network_"+direction]
+	baseline := anyInt64(value)
+	b := trafficCounter{Last: max64(0, baseline), Period: anyString(saved["traffic_period_"+direction])}
+	if raw, ok := saved["network_"+direction]; ok {
+		if reading := anyInt64(raw); reading > 0 || (reading == 0 && baseline <= 0) {
+			b.Last = reading
+			if hasBaseline {
+				b.Used = max64(0, reading-baseline)
+			}
+		}
+	}
+	if b.Period == "" && (b.Last > 0 || baseline != 0) {
+		b.Period = legacyPeriod
+	}
+	return b
 }
 
 func round2(value float64) float64 {
@@ -370,36 +516,85 @@ func formatUptime(seconds int64) string {
 	return fmt.Sprintf("%02d:%02d:%02d", seconds/3600, (seconds/60)%60, seconds%60)
 }
 
-func (a *App) restorePersistentState() {
-	data, err := os.ReadFile(a.opts.StatsPath)
+type previousStats struct {
+	Servers       []map[string]any          `json:"servers"`
+	Updated       any                       `json:"updated"`
+	NodeState     map[string]persistedNode  `json:"node_state"`
+	SSLAlarmState map[string]certAlarmTimes `json:"ssl_alarm_state"`
+}
+
+func readPreviousStats(path string) (*previousStats, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		data, err = os.ReadFile(a.opts.StatsPath + "~")
-	}
-	if err != nil {
-		return
+		return nil, err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
-	var previous struct {
-		Servers []map[string]any `json:"servers"`
-	}
+	var previous previousStats
 	if err := decoder.Decode(&previous); err != nil {
-		a.logger.Printf("read previous stats: %v", err)
-		return
+		return nil, err
 	}
-	a.nodeMu.Lock()
-	defer a.nodeMu.Unlock()
-	for _, node := range a.nodes {
-		for _, saved := range previous.Servers {
-			if fmt.Sprint(saved["name"]) != node.Config.Name || fmt.Sprint(saved["type"]) != node.Config.Type || fmt.Sprint(saved["host"]) != node.Config.Host || fmt.Sprint(saved["location"]) != node.Config.Location {
-				continue
-			}
-			node.LastNetworkIn = anyInt64(saved["last_network_in"])
-			node.LastNetworkOut = anyInt64(saved["last_network_out"])
-			node.Stats.OS = anyString(saved["os"])
-			node.Stats.CPUModel = anyString(saved["cpu_model"])
+	if decoder.Decode(new(any)) != io.EOF || (previous.Servers == nil && previous.NodeState == nil) {
+		return nil, errors.New("invalid stats snapshot")
+	}
+	return &previous, nil
+}
+
+func (a *App) restorePersistentState() {
+	var previous *previousStats
+	for _, path := range []string{a.opts.StatsPath, a.opts.StatsPath + "~"} {
+		var err error
+		previous, err = readPreviousStats(path)
+		if err == nil {
 			break
 		}
+		if !errors.Is(err, os.ErrNotExist) {
+			a.logger.Printf("read previous stats %q: %v", path, err)
+		}
+	}
+	if previous == nil {
+		return
+	}
+	a.restoreSSLAlarms(previous.SSLAlarmState)
+	a.nodeMu.Lock()
+	defer a.nodeMu.Unlock()
+	if previous.NodeState != nil {
+		for username, node := range a.nodes {
+			if saved, ok := previous.NodeState[trafficNodeID(username)]; ok {
+				node.TrafficIn, node.TrafficOut = saved.In, saved.Out
+				node.Stats.OS, node.Stats.CPUModel = saved.OS, saved.CPUModel
+				copyWatchdogCooldowns(node.AlarmLast, saved.AlarmLast, a.runtime.Watchdogs)
+				if saved.AwaitReconnect && !node.Config.Disabled {
+					a.scheduleOfflineCheck(node)
+				}
+			}
+		}
+		return
+	}
+	// Old files identified nodes by display labels. Only a one-to-one match is reliable.
+	candidates := make(map[[4]string][]*NodeState)
+	for _, node := range a.nodes {
+		c := node.Config
+		key := [4]string{c.Name, c.Type, c.Host, c.Location}
+		candidates[key] = append(candidates[key], node)
+	}
+	rows := make(map[[4]string][]map[string]any)
+	for _, saved := range previous.Servers {
+		key := [4]string{anyString(saved["name"]), anyString(saved["type"]), anyString(saved["host"]), anyString(saved["location"])}
+		rows[key] = append(rows[key], saved)
+	}
+	for key, matches := range candidates {
+		if len(matches) != 1 || len(rows[key]) != 1 {
+			continue
+		}
+		node, saved := matches[0], rows[key][0]
+		legacyPeriod := ""
+		if updated := anyInt64(previous.Updated); updated > 0 {
+			legacyPeriod = trafficPeriodStart(time.Unix(updated, 0), node.Config.MonthStart)
+		}
+		node.TrafficIn = legacyTrafficCounter(saved, "in", legacyPeriod)
+		node.TrafficOut = legacyTrafficCounter(saved, "out", legacyPeriod)
+		node.Stats.OS, node.Stats.CPUModel = anyString(saved["os"]), anyString(saved["cpu_model"])
 	}
 }
 
@@ -430,31 +625,60 @@ func anyInt64(value any) int64 {
 }
 
 func (a *App) ResetTraffic(username string) (map[string]any, *APIError) {
+	return a.resetTraffic(username, "")
+}
+
+func (a *App) resetTraffic(username, expectedRevision string) (map[string]any, *APIError) {
+	a.mutationMu.Lock()
+	defer a.mutationMu.Unlock()
+	if err := a.checkConfigRevision(expectedRevision); err != nil {
+		return nil, err
+	}
+	a.persistMu.Lock()
+	defer a.persistMu.Unlock()
+	// mutationMu keeps the configuration stable. Hold nodeMu through the
+	// atomic write so neither an update nor another snapshot can observe a
+	// reset that failed to reach the stats file.
 	a.nodeMu.Lock()
+	defer a.nodeMu.Unlock()
 	node := a.nodes[username]
 	if node == nil {
-		a.nodeMu.Unlock()
 		return nil, &APIError{Status: 404, Message: "server was not found", Details: map[string]any{"username": username}}
 	}
-	if !node.Connected || !node.HasUpdate {
-		a.nodeMu.Unlock()
+	if !node.Connected || !node.HasUpdate || (node.Stats.NetworkIn < 0 && node.Stats.NetworkOut < 0) {
 		return nil, &APIError{Status: 409, Message: "server has no current traffic counters; it may be offline", Details: map[string]any{"username": username}}
 	}
-	previousIn, previousOut := node.LastNetworkIn, node.LastNetworkOut
+	period := trafficPeriodStart(time.Now(), node.Config.MonthStart)
+	monthIn, monthOut := node.TrafficIn.usage(period), node.TrafficOut.usage(period)
+	previousIn, previousOut := node.TrafficIn.Last-monthIn, node.TrafficOut.Last-monthOut
+	oldIn, oldOut := node.TrafficIn.Used, node.TrafficOut.Used
 	networkIn, networkOut := node.Stats.NetworkIn, node.Stats.NetworkOut
-	node.LastNetworkIn, node.LastNetworkOut = networkIn, networkOut
+	if networkIn >= 0 {
+		node.TrafficIn.Used = 0
+	}
+	if networkOut >= 0 {
+		node.TrafficOut.Used = 0
+	}
+	baselineIn := node.TrafficIn.Last - node.TrafficIn.usage(period)
+	baselineOut := node.TrafficOut.Last - node.TrafficOut.usage(period)
+	networkIn, networkOut = node.TrafficIn.Last, node.TrafficOut.Last
 	server := node.Config
-	a.nodeMu.Unlock()
-	if err := a.PersistStats(); err != nil {
+	if err := writeStatsFile(a.opts.StatsPath, a.snapshotStatsLocked(a.runtime, true)); err != nil {
+		// A failed directory sync occurs after rename has replaced the file.
+		// Keep memory consistent with the visible file even in that case.
+		if !errors.Is(err, errDirectorySyncAfterRename) {
+			node.TrafficIn.Used, node.TrafficOut.Used = oldIn, oldOut
+		}
 		a.logger.Printf("write stats after traffic reset for %q: %v", username, err)
+		return nil, &APIError{Status: 500, Message: "traffic reset could not be persisted", Details: map[string]any{"error": err.Error()}}
 	}
 	return map[string]any{
 		"server": server,
 		"stats": map[string]any{
 			"network_in": networkIn, "network_out": networkOut,
 			"previous_last_network_in": previousIn, "previous_last_network_out": previousOut,
-			"last_network_in": networkIn, "last_network_out": networkOut,
-			"month_in_before": max64(0, networkIn-previousIn), "month_out_before": max64(0, networkOut-previousOut),
+			"last_network_in": baselineIn, "last_network_out": baselineOut,
+			"month_in_before": monthIn, "month_out_before": monthOut,
 		},
 	}, nil
 }

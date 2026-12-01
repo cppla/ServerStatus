@@ -1,8 +1,13 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -257,6 +262,64 @@ func TestCertificateCheckAndSnapshot(t *testing.T) {
 	certs := app.SnapshotStats()["sslcerts"].([]any)
 	if certs[0].(map[string]any)["expire_ts"].(int64) <= time.Now().Unix() {
 		t.Fatalf("certificate snapshot: %#v", certs[0])
+	}
+}
+
+func TestCertificateDaysLeftAtExpiry(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	for seconds, want := range map[int64]int{-86400: -1, -1: 0, 0: 0, 1: 1, 43200: 1, 86400: 1, 86401: 2, 7 * 86400: 7} {
+		if got := certificateDaysLeft(now.Unix()+seconds, now); got != want {
+			t.Errorf("%d seconds remaining: got %d days, want %d", seconds, got, want)
+		}
+	}
+}
+
+func TestSSLExpiryCooldownSurvivesRestart(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour),
+		NotAfter: now.Add(48 * time.Hour), IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := httptest.NewUnstartedServer(http.NotFoundHandler())
+	target.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}}
+	target.StartTLS()
+	defer target.Close()
+	var calls atomic.Int32
+	callback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer callback.Close()
+	doc := minimalTestConfig()
+	doc["sslcerts"] = []any{map[string]any{"name": "local", "domain": "127.0.0.1",
+		"port": target.Listener.Addr().(*net.TCPAddr).Port, "callback": callback.URL + "?message="}}
+	app := newTestApp(t, doc)
+	key := certKey(app.RuntimeSnapshot().SSLCerts[0])
+	app.executeSSLCheck(key, app.certs[key])
+	if calls.Load() != 1 || app.certs[key].LastAlarm3.IsZero() {
+		t.Fatal("first expiry notification was not delivered")
+	}
+	// Open the last durable snapshot before any graceful shutdown or periodic flush.
+	restarted, err := NewApp(app.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	state := restarted.certs[key]
+	restarted.executeSSLCheck(key, state)
+	if calls.Load() != 1 || state.ExpireTS != cert.NotAfter.Unix() {
+		t.Fatal("restart repeated the notification or skipped the new TLS check")
+	}
+	state.LastAlarm3 = now.Add(-21 * time.Hour)
+	restarted.executeSSLCheck(key, state)
+	if calls.Load() != 2 {
+		t.Fatal("the next notification was not delivered after cooldown")
 	}
 }
 

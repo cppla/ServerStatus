@@ -11,16 +11,42 @@ import (
 )
 
 type CertState struct {
-	Config            SSLCertConfig
-	ExpireTS          int64
-	Mismatch          bool
-	LastError         string
-	LastCheck         time.Time
-	Checking          bool
-	LastAlarm7        time.Time
-	LastAlarm3        time.Time
-	LastAlarm1        time.Time
-	LastAlarmMismatch time.Time
+	certAlarmTimes
+	Config    SSLCertConfig
+	ExpireTS  int64
+	Mismatch  bool
+	LastError string
+	LastCheck time.Time
+	Checking  bool
+}
+
+type certAlarmTimes struct {
+	LastAlarm7        time.Time `json:"seven_days,omitzero"`
+	LastAlarm3        time.Time `json:"three_days,omitzero"`
+	LastAlarm1        time.Time `json:"one_day,omitzero"`
+	LastAlarmMismatch time.Time `json:"mismatch,omitzero"`
+}
+
+func (a *App) sslAlarmSnapshot() map[string]certAlarmTimes {
+	a.certMu.RLock()
+	defer a.certMu.RUnlock()
+	saved := make(map[string]certAlarmTimes)
+	for key, state := range a.certs {
+		if state.certAlarmTimes != (certAlarmTimes{}) {
+			saved[key] = state.certAlarmTimes
+		}
+	}
+	return saved
+}
+
+func (a *App) restoreSSLAlarms(saved map[string]certAlarmTimes) {
+	a.certMu.Lock()
+	defer a.certMu.Unlock()
+	for key, alarms := range saved {
+		if state := a.certs[key]; state != nil {
+			state.certAlarmTimes = alarms
+		}
+	}
 }
 
 func certKey(config SSLCertConfig) string {
@@ -37,10 +63,7 @@ func (a *App) reconcileCerts(configs []SSLCertConfig) {
 		// Replace the state so an in-flight check cannot publish an old result.
 		state := &CertState{Config: config}
 		if existing := a.certs[key]; existing != nil {
-			state.LastAlarm7 = existing.LastAlarm7
-			state.LastAlarm3 = existing.LastAlarm3
-			state.LastAlarm1 = existing.LastAlarm1
-			state.LastAlarmMismatch = existing.LastAlarmMismatch
+			state.certAlarmTimes = existing.certAlarmTimes
 		}
 		next[key] = state
 	}
@@ -113,7 +136,7 @@ func (a *App) executeSSLCheck(key string, state *CertState) {
 		state.LastAlarmMismatch = now
 		alerts = append(alerts, notification{message: fmt.Sprintf("【SSL证书域名不匹配】%s(%s) 证书域名与配置不一致", config.Name, config.Domain)})
 	}
-	days := int((expireTS - now.Unix()) / 86400)
+	days := certificateDaysLeft(expireTS, now)
 	if config.Callback != "" {
 		var lastAlarm *time.Time
 		switch {
@@ -127,11 +150,20 @@ func (a *App) executeSSLCheck(key string, state *CertState) {
 		if lastAlarm != nil && (lastAlarm.IsZero() || now.Sub(*lastAlarm) >= 20*time.Hour) {
 			*lastAlarm = now
 			expire := time.Unix(expireTS, 0).UTC().Format("2006-01-02 15:04:05")
-			alerts = append(alerts, notification{message: fmt.Sprintf("【SSL证书提醒】%s(%s) 将在 %d 天后(%s UTC) 到期", config.Name, config.Domain, days, expire)})
+			message := fmt.Sprintf("【SSL证书提醒】%s(%s) 将在 %d 天内(%s UTC) 到期", config.Name, config.Domain, days, expire)
+			if days <= 0 {
+				message = fmt.Sprintf("【SSL证书提醒】%s(%s) 已于 %s UTC 到期", config.Name, config.Domain, expire)
+			}
+			alerts = append(alerts, notification{message: message})
 		}
 	}
 	a.certMu.Unlock()
 
+	if len(alerts) > 0 {
+		if err := a.PersistStats(); err != nil {
+			a.logger.Printf("persist SSL notification cooldown for %q: %v", config.Name, err)
+		}
+	}
 	for _, alert := range alerts {
 		if err := a.sendCallback(config.Callback, alert.message, "ServerStatusSSL"); err != nil {
 			a.logger.Printf("SSL certificate %q callback: %v", config.Name, err)
@@ -183,6 +215,15 @@ func certificateHost(raw string) (string, error) {
 	return host, nil
 }
 
+func certificateDaysLeft(expireTS int64, now time.Time) int {
+	seconds := expireTS - now.Unix()
+	days := int(seconds / 86400)
+	if seconds > 0 && seconds%86400 != 0 {
+		days++
+	}
+	return days
+}
+
 func (a *App) sslSnapshot(configs []SSLCertConfig, now time.Time) []any {
 	a.certMu.RLock()
 	defer a.certMu.RUnlock()
@@ -195,7 +236,7 @@ func (a *App) sslSnapshot(configs []SSLCertConfig, now time.Time) []any {
 		if state := a.certs[certKey(config)]; state != nil {
 			entry["expire_ts"] = state.ExpireTS
 			if state.ExpireTS != 0 {
-				entry["expire_days"] = int((state.ExpireTS - now.Unix()) / 86400)
+				entry["expire_days"] = certificateDaysLeft(state.ExpireTS, now)
 			}
 			entry["mismatch"] = state.Mismatch
 			if state.LastError != "" {

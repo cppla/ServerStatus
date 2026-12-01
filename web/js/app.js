@@ -28,6 +28,7 @@ const S = {
     enabled: false,
     connected: false,
     config: null,
+    revision: '',
     selectedType: 'servers',
     selectedIndex: -1,
     queries: { servers:'', monitors:'', sslcerts:'', watchdog:'' },
@@ -67,8 +68,8 @@ function htmlElement(html){
   return tpl.content.firstElementChild;
 }
 
-function humanMinMBFromKB(kb){ return humanBytes(num(kb) * 1000, 1000 * 1000); }
-function humanMinMBFromMB(mb){ return humanBytes(num(mb) * 1000 * 1000, 1000 * 1000); }
+function humanMinMBFromKiB(kib){ return humanMinMBFromB(num(kib) * 1024); }
+function humanMinMBFromMiB(mib){ return humanMinMBFromB(num(mib) * 1024 * 1024); }
 function humanMinMBFromB(bytes){ return humanBytes(num(bytes), 1000 * 1000); }
 function humanMinKBFromB(bytes){ return humanBytes(num(bytes), 1000); }
 function humanBytes(bytes, minUnit){
@@ -179,8 +180,8 @@ function metrics(s){
   const online = !!(s.online4 || s.online6);
   const memPct = s.memory_total ? s.memory_used / s.memory_total * 100 : 0;
   const hddPct = s.hdd_total ? s.hdd_used / s.hdd_total * 100 : 0;
-  const monthIn = Math.max(0, num(s.network_in) - num(s.last_network_in));
-  const monthOut = Math.max(0, num(s.network_out) - num(s.last_network_out));
+  const monthIn = Number.isFinite(s.month_network_in) ? s.month_network_in : Math.max(0, num(s.network_in) - num(s.last_network_in));
+  const monthOut = Number.isFinite(s.month_network_out) ? s.month_network_out : Math.max(0, num(s.network_out) - num(s.last_network_out));
   const traffic = monthIn + monthOut;
   const losses = lossValues(s);
   const loss = Math.max(...losses);
@@ -195,11 +196,16 @@ function metrics(s){
   return { online, memPct, hddPct, monthIn, monthOut, traffic, loss, blocked, alert: critical || warning, rowLevel };
 }
 
+let nextStatsRequest = 0;
+let lastStatsResponse = 0;
 async function fetchData(){
+  const request = ++nextStatsRequest;
   try{
     const res = await fetch('json/stats.json?_=' + Date.now(), { cache: 'no-store' });
     if(!res.ok) throw new Error(String(res.status));
     const data = await res.json();
+    if(request < lastStatsResponse) return;
+    lastStatsResponse = request;
     if(data.reload && !shouldSuppressStatsReload()) {
       location.reload();
       return;
@@ -212,9 +218,9 @@ async function fetchData(){
       server._order = index;
       if(!S.hist[key]) S.hist[key] = { cu: [], ct: [], cm: [] };
       if(!S.loadHist[key]) S.loadHist[key] = { l1: [], l5: [], l15: [] };
-      pushHistory(S.hist[key].cu, server.time_10010);
-      pushHistory(S.hist[key].ct, server.time_189);
-      pushHistory(S.hist[key].cm, server.time_10086);
+      pushHistory(S.hist[key].cu, server.ping_10010 >= 100 ? null : server.time_10010);
+      pushHistory(S.hist[key].ct, server.ping_189 >= 100 ? null : server.time_189);
+      pushHistory(S.hist[key].cm, server.ping_10086 >= 100 ? null : server.time_10086);
       pushHistory(S.loadHist[key].l1, server.load_1);
       pushHistory(S.loadHist[key].l5, server.load_5);
       pushHistory(S.loadHist[key].l15, server.load_15);
@@ -223,6 +229,8 @@ async function fetchData(){
     S.ssl = data.sslcerts || [];
     render();
   }catch(err){
+    if(request < lastStatsResponse) return;
+    lastStatsResponse = request;
     const notice = $('notice');
     notice.style.display = 'flex';
     notice.textContent = '数据获取失败: ' + err.message;
@@ -232,7 +240,7 @@ function shouldSuppressStatsReload(){
   return S.admin.saving || S.activeTab === 'config' || Date.now() < S.suppressStatsReloadUntil;
 }
 function pushHistory(arr, value){
-  if(typeof value === 'number' && Number.isFinite(value) && value >= 0) arr.push(value);
+  arr.push(Number.isFinite(value) && value >= 0 ? value : null);
   if(arr.length > 120) arr.splice(0, arr.length - 120);
 }
 
@@ -423,7 +431,7 @@ function loadCellHTML(s){
   if(!cores) return esc(load);
   return `<span class="load-with-cores" title="负载 ${esc(load)} / CPU ${esc(cores)}"><span class="load-value">${esc(load)}</span><span class="load-core-bubble">${esc(cores)}</span></span>`;
 }
-function gaugeHTML(type, value){
+function gaugeHTML(type, value, partial = false){
   const pct = clamp(num(value), 0, 100);
   const thresholds = {
     cpu: { warn: 75, bad: 90 },
@@ -432,9 +440,9 @@ function gaugeHTML(type, value){
   }[type] || { warn: 75, bad: 90 };
   const warnAttr = pct >= thresholds.bad ? 'data-bad' : (pct >= thresholds.warn ? 'data-warn' : '');
   const label = type === 'cpu' ? 'CPU' : type === 'mem' ? '内存' : '硬盘';
-  return `<div class="gauge-half" data-type="${type}" ${warnAttr} style="--p:${(pct / 100).toFixed(3)}" title="${label} ${pct.toFixed(0)}%">
+  return `<div class="gauge-half" data-type="${type}" ${warnAttr} style="--p:${(pct / 100).toFixed(3)}" title="${label}${partial ? '（仅含已采集磁盘）' : ''} ${pct.toFixed(0)}%">
     <svg viewBox="0 0 100 50" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><path class="track" d="M10 50 A40 40 0 0 1 90 50" /><path class="arc" d="M10 50 A40 40 0 0 1 90 50" /></svg>
-    <span>${pct.toFixed(0)}%</span>
+    <span>${partial ? '部分 ' : ''}${pct.toFixed(0)}%</span>
   </div>`;
 }
 function resourceMeter(label, value, pct, kind){
@@ -455,9 +463,9 @@ function detailResourceHTML(s, m){
   const swapPct = s.swap_total ? num(s.swap_used) / num(s.swap_total) * 100 : 0;
   return `
     ${resourceMeter('CPU', `${num(s.cpu).toFixed(0)}%`, num(s.cpu), 'cpu')}
-    ${resourceMeter('内存', `${humanMinMBFromKB(s.memory_used)} / ${humanMinMBFromKB(s.memory_total)}`, m.memPct, 'mem')}
-    ${resourceMeter('虚存', `${humanMinMBFromKB(s.swap_used)} / ${humanMinMBFromKB(s.swap_total)}`, swapPct, 'swap')}
-    ${resourceMeter('硬盘', `${humanMinMBFromMB(s.hdd_used)} / ${humanMinMBFromMB(s.hdd_total)}`, m.hddPct, 'hdd')}
+    ${resourceMeter('内存', `${humanMinMBFromKiB(s.memory_used)} / ${humanMinMBFromKiB(s.memory_total)}`, m.memPct, 'mem')}
+    ${resourceMeter('虚存', `${humanMinMBFromKiB(s.swap_used)} / ${humanMinMBFromKiB(s.swap_total)}`, swapPct, 'swap')}
+    ${resourceMeter(s.hdd_incomplete ? '硬盘（仅含已采集磁盘）' : '硬盘', `${humanMinMBFromMiB(s.hdd_used)} / ${humanMinMBFromMiB(s.hdd_total)}`, m.hddPct, 'hdd')}
     <div class="resource-mini"><span>IO</span><strong>读 ${humanMinMBFromB(s.io_read)} / 写 ${humanMinMBFromB(s.io_write)}</strong></div>`;
 }
 function packetLossLine(s){
@@ -478,8 +486,8 @@ function serverRowSignature(s, m){
   const text = [
     m.online ? 1 : 0, m.rowLevel, s.online4, s.online6, s.os,
     s.name, s.type, s.location, s.uptime, s.load_1, cpuCores(s),
-    s.network_rx, s.network_tx, s.network_in, s.network_out, s.last_network_in, s.last_network_out,
-    s.cpu, s.memory_used, s.memory_total, s.hdd_used, s.hdd_total,
+    s.network_rx, s.network_tx, s.network_in, s.network_out, m.monthIn, m.monthOut,
+    s.cpu, s.memory_used, s.memory_total, s.hdd_used, s.hdd_total, s.hdd_incomplete,
     s.ping_10010, s.ping_189, s.ping_10086
   ].map(v => String(v ?? '')).join('\u001f');
   return `${stableHash(text).toString(36)}:${text.length}`;
@@ -501,7 +509,7 @@ function serverRowHTML(s, m, signature){
     <td>${netTotal}</td>
     <td>${m.online ? gaugeHTML('cpu', s.cpu) : '-'}</td>
     <td>${m.online ? gaugeHTML('mem', m.memPct) : '-'}</td>
-    <td>${m.online ? gaugeHTML('hdd', m.hddPct) : '-'}</td>
+    <td>${m.online ? gaugeHTML('hdd', m.hddPct, s.hdd_incomplete) : '-'}</td>
     <td>${buckets(s)}</td>
   </tr>`;
 }
@@ -560,13 +568,32 @@ function renderServersCards(){
   }).join('') || '<div class="empty-state">无数据</div>';
 }
 
-function parseCustom(str){
-  if(typeof str !== 'string' || !str.trim()) return [];
-  return str.split(';').map(seg => {
-    const [name, val] = seg.split('=');
-    const ms = parseInt((val || '').trim(), 10);
-    return name && Number.isFinite(ms) ? { name: name.trim(), ms: Math.max(0, ms) } : null;
-  }).filter(Boolean);
+function monitorReadings(server){
+  if(Array.isArray(server.monitor_results)) return server.monitor_results;
+  if(typeof server.custom !== 'string' || !server.custom.trim()) return [];
+  const readings = [];
+  let prefix = '';
+  for(const part of server.custom.split(';')){
+    const sep = part.lastIndexOf('=');
+    if(sep < 0){
+      // Older agents wrote names verbatim, including semicolons.
+      prefix += part + ';';
+      continue;
+    }
+    const name = (prefix + part.slice(0, sep)).trim();
+    prefix = '';
+    if(name) readings.push([name, part.slice(sep + 1).trim()]);
+  }
+  return readings;
+}
+function monitorResult(value){
+  if(value === 'pending') return { ms: null, label: '待探测' };
+  if(value === 'failed') return { ms: null, label: '连接失败' };
+  if(value === '0ms') return { ms: 0, label: '<1ms' };
+  const ms = parseInt(value, 10);
+  if(!Number.isFinite(ms)) return null;
+  // Legacy zero can mean either a failed connection or a submillisecond one.
+  return ms > 0 ? { ms, label: ms + 'ms' } : { ms: null, label: '状态未知' };
 }
 function signalBars(ms){
   const levels = [20, 50, 100, 160];
@@ -574,8 +601,11 @@ function signalBars(ms){
   return `<span class="sig">${[0,1,2,3,4].map(i => `<i class="b ${i < on ? 'on' : 'off'}"></i>`).join('')}</span>`;
 }
 function monitorItems(s){
-  const items = parseCustom(s.custom);
-  return items.map(item => `<span class="mon-item"><span class="name">${esc(item.name)}</span>${signalBars(item.ms)}<span class="ms">${item.ms}ms</span></span>`).join('') || '-';
+  return monitorReadings(s).map(([name, value]) => {
+    const result = monitorResult(value);
+    if(!result) return '';
+    return `<span class="mon-item"><span class="name">${esc(name)}</span>${signalBars(result.ms)}<span class="ms">${esc(result.label)}</span></span>`;
+  }).join('') || '-';
 }
 function renderMonitors(){
   $('monitorsBody').innerHTML = S.servers.map(s => `<tr><td>${protoPill(s)}</td><td>${esc(s.name || '-')}</td><td>${esc(s.location || '-')}</td><td><div class="mon-items">${monitorItems(s)}</div></td></tr>`).join('') || `<tr><td colspan="4" class="muted" style="text-align:center;padding:1rem;">无数据</td></tr>`;
@@ -588,7 +618,7 @@ function sslStatus(c){
   if(c.error) return { cls: 'err', status: '检测失败' };
   if(!c.expire_ts) return { cls: 'warn', status: '待检测' };
   if(c.mismatch) return { cls: 'err', status: '域名不匹配' };
-  if(c.expire_days <= 0) return { cls: 'err', status: '已过期' };
+  if(Number(c.expire_ts) <= (S.updated || Date.now() / 1000)) return { cls: 'err', status: '已过期' };
   if(c.expire_days <= 7) return { cls: 'warn', status: '将到期' };
   return { cls: 'ok', status: '正常' };
 }
@@ -713,9 +743,10 @@ function drawLineChart(id, series, emptyText, unit = ''){
     if(item.data.length < 2) return;
     ctx.strokeStyle = item.color; ctx.lineWidth = 1.7; ctx.beginPath();
     item.data.forEach((v, i) => {
+      if(!Number.isFinite(v)) return;
       const x = padL + xStep * i;
       const y = padT + (H-padT-padB) * (1 - (v - min) / range);
-      if(i === 0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      if(i === 0 || !Number.isFinite(item.data[i-1])) ctx.moveTo(x,y); else ctx.lineTo(x,y);
     });
     ctx.stroke();
   });
@@ -813,6 +844,7 @@ function adminHeaders(){
 async function api(path, options = {}){
   const res = await fetch(path, { ...options, headers: { ...(options.headers || {}), ...(options.auth === false ? {} : adminHeaders()) } });
   const data = await res.json().catch(() => ({}));
+  if(res.status === 412) throw new Error('配置已被修改，请刷新配置并重新选择要操作的条目。');
   if(!res.ok || data.ok === false) throw new Error(data.error || res.statusText);
   return data;
 }
@@ -837,7 +869,8 @@ function setAdminStatus(text, cls){
 }
 async function loadConfig(){
   const data = await api('/api/config');
-  S.admin.config = normalizeAdminConfig(data.config);
+  acceptConfig(data);
+  S.admin.selectedIndex = -1;
   S.admin.connected = true;
   setAdminStatus('已连接管理 API，配置可编辑。', 'ok');
   renderConfigList();
@@ -926,6 +959,13 @@ function normalizeAdminConfig(config){
     if(!Array.isArray(normalized[key])) normalized[key] = [];
   });
   return normalized;
+}
+function acceptConfig(data){
+  S.admin.config = normalizeAdminConfig(data.config);
+  S.admin.revision = data.revision || '';
+}
+function configRevisionHeader(){
+  return S.admin.revision ? { 'X-Config-Revision': S.admin.revision } : {};
 }
 function activeConfigDef(){
   return CONFIG_TYPES[S.admin.selectedType] || CONFIG_TYPES.servers;
@@ -1021,7 +1061,7 @@ function clearConfigForm(){
 }
 function formConfigItem(){
   const elements = $('configForm').elements;
-  const item = {};
+  const item = { ...configItems()[S.admin.selectedIndex] };
   activeConfigDef().fields.forEach(field => {
     const el = elements[field.name];
     if(!el) return;
@@ -1051,8 +1091,8 @@ async function saveConfigItem(key, index, item){
   S.admin.saving = true;
   S.suppressStatsReloadUntil = Date.now() + 8000;
   try{
-    const data = await api(configItemPath(key, index), { method: index >= 0 ? 'PUT' : 'POST', body: JSON.stringify(item) });
-    if(data.config) S.admin.config = normalizeAdminConfig(data.config);
+    const data = await api(configItemPath(key, index), { method: index >= 0 ? 'PUT' : 'POST', headers: configRevisionHeader(), body: JSON.stringify(item) });
+    if(data.config) acceptConfig(data);
     S.suppressStatsReloadUntil = Date.now() + 8000;
     return data;
   }finally{
@@ -1063,8 +1103,8 @@ async function deleteConfigItem(key, index){
   S.admin.saving = true;
   S.suppressStatsReloadUntil = Date.now() + 8000;
   try{
-    const data = await api(configItemPath(key, index), { method:'DELETE' });
-    if(data.config) S.admin.config = normalizeAdminConfig(data.config);
+    const data = await api(configItemPath(key, index), { method:'DELETE', headers: configRevisionHeader() });
+    if(data.config) acceptConfig(data);
     S.suppressStatsReloadUntil = Date.now() + 8000;
     return data;
   }finally{
@@ -1075,12 +1115,12 @@ async function resetServerTraffic(index){
   const server = configItems()[index];
   if(!server) return setAdminStatus('请先选择要重置月流量的节点。', 'err');
   const title = server.name || server.username || '未命名节点';
-  if(!confirm(`将节点 ${title} 的月流量重置为 0？该操作会重启采集服务以写入当前流量基准。`)) return;
+  if(!confirm(`将节点 ${title} 的月流量重置为 0？`)) return;
   S.admin.saving = true;
   S.suppressStatsReloadUntil = Date.now() + 10000;
   renderConfigEditor(server);
   try{
-    const data = await api(`/api/servers/${encodeURIComponent(server.username)}/reset-traffic`, { method:'POST' });
+    const data = await api(`/api/servers/${encodeURIComponent(server.username)}/reset-traffic`, { method:'POST', headers: configRevisionHeader() });
     const beforeIn = humanMinMBFromB(data.stats?.month_in_before || 0);
     const beforeOut = humanMinMBFromB(data.stats?.month_out_before || 0);
     setAdminStatus(`${title} 月流量已重置为 0（重置前 ↓${beforeIn} / ↑${beforeOut}）。`, 'ok');

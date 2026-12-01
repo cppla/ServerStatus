@@ -66,39 +66,41 @@ type RuntimeConfig struct {
 }
 
 type AgentStats struct {
-	Uptime       int64   `json:"uptime"`
-	Load1        float64 `json:"load_1"`
-	Load5        float64 `json:"load_5"`
-	Load15       float64 `json:"load_15"`
-	Ping10010    float64 `json:"ping_10010"`
-	Ping189      float64 `json:"ping_189"`
-	Ping10086    float64 `json:"ping_10086"`
-	Time10010    int64   `json:"time_10010"`
-	Time189      int64   `json:"time_189"`
-	Time10086    int64   `json:"time_10086"`
-	TCPCount     int64   `json:"tcp"`
-	UDPCount     int64   `json:"udp"`
-	ProcessCount int64   `json:"process"`
-	ThreadCount  int64   `json:"thread"`
-	NetworkRX    int64   `json:"network_rx"`
-	NetworkTX    int64   `json:"network_tx"`
-	NetworkIn    int64   `json:"network_in"`
-	NetworkOut   int64   `json:"network_out"`
-	MemoryTotal  int64   `json:"memory_total"`
-	MemoryUsed   int64   `json:"memory_used"`
-	SwapTotal    int64   `json:"swap_total"`
-	SwapUsed     int64   `json:"swap_used"`
-	HDDTotal     int64   `json:"hdd_total"`
-	HDDUsed      int64   `json:"hdd_used"`
-	IORead       int64   `json:"io_read"`
-	IOWrite      int64   `json:"io_write"`
-	CPU          float64 `json:"cpu"`
-	CPUCores     int64   `json:"cpu_cores"`
-	CPUModel     string  `json:"cpu_model"`
-	Custom       string  `json:"custom"`
-	OS           string  `json:"os"`
-	Online4      *bool   `json:"online4"`
-	Online6      *bool   `json:"online6"`
+	Uptime         int64       `json:"uptime"`
+	Load1          float64     `json:"load_1"`
+	Load5          float64     `json:"load_5"`
+	Load15         float64     `json:"load_15"`
+	Ping10010      float64     `json:"ping_10010"`
+	Ping189        float64     `json:"ping_189"`
+	Ping10086      float64     `json:"ping_10086"`
+	Time10010      int64       `json:"time_10010"`
+	Time189        int64       `json:"time_189"`
+	Time10086      int64       `json:"time_10086"`
+	TCPCount       int64       `json:"tcp"`
+	UDPCount       int64       `json:"udp"`
+	ProcessCount   int64       `json:"process"`
+	ThreadCount    int64       `json:"thread"`
+	NetworkRX      int64       `json:"network_rx"`
+	NetworkTX      int64       `json:"network_tx"`
+	NetworkIn      int64       `json:"network_in"`
+	NetworkOut     int64       `json:"network_out"`
+	MemoryTotal    int64       `json:"memory_total"`
+	MemoryUsed     int64       `json:"memory_used"`
+	SwapTotal      int64       `json:"swap_total"`
+	SwapUsed       int64       `json:"swap_used"`
+	HDDTotal       int64       `json:"hdd_total"`
+	HDDUsed        int64       `json:"hdd_used"`
+	HDDIncomplete  bool        `json:"hdd_incomplete,omitempty"`
+	IORead         int64       `json:"io_read"`
+	IOWrite        int64       `json:"io_write"`
+	CPU            float64     `json:"cpu"`
+	CPUCores       int64       `json:"cpu_cores"`
+	CPUModel       string      `json:"cpu_model"`
+	Custom         string      `json:"custom"`
+	MonitorResults [][2]string `json:"-"`
+	OS             string      `json:"os"`
+	Online4        *bool       `json:"online4"`
+	Online6        *bool       `json:"online6"`
 }
 
 type APIError struct {
@@ -281,14 +283,42 @@ func buildRuntimeConfig(doc ConfigDocument) (RuntimeConfig, *APIError) {
 		return RuntimeConfig{}, &APIError{Status: 400, Message: "config has invalid field types", Details: map[string]any{"error": err.Error()}}
 	}
 	runtime := RuntimeConfig{Servers: raw.Servers, Monitors: raw.Monitors, SSLCerts: raw.SSLCerts}
+	assignMonitorDisplayNames(runtime.Monitors)
+	occurrences := make(map[string]int)
 	for index, rule := range raw.Watchdogs {
-		compiled, err := compileWatchdog(rule, index)
+		compiled, err := compileWatchdog(rule)
 		if err != nil {
 			return RuntimeConfig{}, &APIError{Status: 400, Message: "watchdog rule is invalid", Details: map[string]any{"index": index, "name": rule.Name, "error": err.Error()}}
 		}
+		// Keep a rule's key independent of how many siblings currently
+		// share its name, condition and destination.
+		key := fmt.Sprintf("%s:%d", compiled.Key, rule.Interval)
+		compiled.Key = fmt.Sprintf("%s:%d", key, occurrences[key])
+		occurrences[key]++
 		runtime.Watchdogs = append(runtime.Watchdogs, compiled)
 	}
 	return runtime, nil
+}
+
+func assignMonitorDisplayNames(monitors []MonitorConfig) {
+	// Reserve all configured names first, including explicit names such as "web (2)".
+	names := make(map[string]int, len(monitors))
+	for _, monitor := range monitors {
+		names[monitor.Name] = 0
+	}
+	for i, monitor := range monitors {
+		suffix := names[monitor.Name] + 1
+		for suffix > 1 {
+			candidate := fmt.Sprintf("%s (%d)", monitor.Name, suffix)
+			if _, reserved := names[candidate]; !reserved {
+				monitors[i].Name = candidate
+				names[candidate] = 1
+				break
+			}
+			suffix++
+		}
+		names[monitor.Name] = suffix
+	}
 }
 
 func normalizeInteger(raw any, field string, index, fallback int) (int, *APIError) {

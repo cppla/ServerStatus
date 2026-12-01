@@ -52,15 +52,25 @@ SERVER=127.0.0.1 USER=s01 PASSWORD=USER_DEFAULT_PASSWORD \
 docker compose -f docker-compose-client.yml up -d --force-recreate
 ```
 
+Linux 宿主机上可以额外挂载 `/etc/os-release`，让面板显示宿主机发行版。Compose 启动命令如下。
+
 ```bash
-# Docker Run
+SERVER=127.0.0.1 USER=s01 PASSWORD=USER_DEFAULT_PASSWORD \
+docker compose -f docker-compose-client.yml -f docker-compose-client.host-os.yml up -d
+```
+
+```bash
+# Docker Run，包含可选的宿主机发行版挂载
 docker run -d --restart=always --name=serverstatus-client \
   --network=host --pid=host \
+  --mount type=bind,source=/etc/os-release,target=/run/host/os-release,readonly \
   -e SERVER=127.0.0.1 \
   -e USER=s01 \
   -e PASSWORD=USER_DEFAULT_PASSWORD \
   cppla/serverstatus:client
 ```
+
+如果宿主机缺少该文件，使用基础 Compose 配置，或在 `docker run` 中省略 `--mount` 行。此时客户端读取镜像内的发行版，面板显示 Alpine。
 
 ```bash
 # Shell Run
@@ -81,7 +91,7 @@ nohup python3 client-linux.py SERVER=127.0.0.1 USER=s01 PASSWORD=USER_DEFAULT_PA
 | `USER` | `s01` | 客户端用户名，必须匹配服务端配置 |
 | `PORT` | `35601` | Agent TCP 上报端口 |
 | `PASSWORD` | `USER_DEFAULT_PASSWORD` | 客户端密码，必须匹配服务端配置 |
-| `INTERVAL` | `1` | 状态上报间隔，单位秒 |
+| `INTERVAL` | `1` | 状态采样间隔，单位为秒，取正整数。长间隔（如 `21`、`30`）使用带连接保活的客户端 |
 | `PROBEPORT` | `80` | 三网 TCP 探测端口 |
 | `PROBE_PROTOCOL_PREFER` | `ipv4` | 探测协议偏好，可选 `ipv4`、`ipv6` |
 | `PING_PACKET_HISTORY_LEN` | `100` | 丢包历史窗口 |
@@ -89,6 +99,36 @@ nohup python3 client-linux.py SERVER=127.0.0.1 USER=s01 PASSWORD=USER_DEFAULT_PA
 | `CT` | `ct.tz.cloudcpp.com` | 电信探测地址 |
 | `CM` | `cm.tz.cloudcpp.com` | 移动探测地址 |
 | `CLIENT` | `psutil` | 客户端实现，可选 `psutil`、`linux` |
+
+长间隔采样期间，客户端会发送心跳维持连接。首份完整指标在首次采样完成后显示。未升级的旧客户端不发送心跳，采样和上报耗时达到 Go 服务端的 20 秒空闲超时就会断开。
+
+服务页的 HTTP、HTTPS 和 TCP 监测都测量到目标端口的 TCP 建连耗时，支持 `https://[IPv6]:端口/路径`。新版客户端区分待探测、连接失败和成功；不足一毫秒的成功显示为 `<1ms`。旧客户端上报的裸 `0` 可能表示成功或失败，新页面将其显示为“状态未知”。
+
+### Docker 客户端的宿主磁盘容量
+
+在 Linux 上保留基础配置中的 `pid: host` 或 `--pid=host`。两个客户端读取 PID 1 的挂载表，优先访问宿主挂载点。权限受限时，会用设备号匹配容器内同一文件系统的挂载点。若仍有磁盘无法统计，日志会列出缺失的挂载点和设备号。此时新版面板会标记“部分”，容量和使用率只包含成功读取的磁盘。
+
+例如宿主机的第二块盘挂在 `/data`，可以只映射该盘上的一个空文件。先在宿主机运行 `touch /data/.serverstatus-disk`，将下面内容保存为 `disk-markers.yml`。
+
+```yaml
+services:
+  serverstatus-client:
+    volumes:
+      - type: bind
+        source: /data/.serverstatus-disk
+        target: /run/host/disks/data
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+启动时在原 Compose 命令中加入 `-f disk-markers.yml`。使用 `docker run` 时可加 `--mount type=bind,source=/data/.serverstatus-disk,target=/run/host/disks/data,readonly`。每个缺失文件系统只需一个文件，客户端通过这个只读挂载查询整盘容量。
+
+执行 `docker logs serverstatus-client 2>&1 | grep 'Host disk metrics incomplete'` 可以排查漏盘。同一组缺盘只在首次发现时记录。重新创建容器后，用下面的命令读取当前容量和已用空间（MiB），与宿主机 `df -B1 / /data` 的不同文件系统逐个核对。
+
+```bash
+docker exec serverstatus-client python3 -c "import runpy; print(runpy.run_path('/app/client-psutil.py')['get_hdd']())"
+```
 
 ## 服务端参数
 
@@ -156,6 +196,8 @@ Authorization: Bearer <ADMIN_TOKEN>
 | `POST` | `/api/restart` | 在进程内重启采集运行时 |
 
 配置修改采用“校验 → 备份 → 持久化 → 原子切换”的顺序。成功后现有 Agent 连接会被关闭，Python 客户端约 3 秒后自动重连并获取新的 `monitors`。`/api/restart` 不退出 Go 进程，因此 Docker 和手动运行方式具有一致语义。
+
+管理页保存、删除配置或重置节点月流量时会校验配置版本。配置被替换、热重载或服务进程重启后，需要刷新页面中的配置并重新选择条目。API 调用方可从 `GET /api/config` 取得 `revision`，在配置写入和流量重置请求中携带 `X-Config-Revision` 请求头。过期版本返回 `412`，状态文件写入失败的流量重置返回 `500`。
 
 常用调用：
 
@@ -226,7 +268,11 @@ curl -X DELETE \
 约束：
 
 - `servers.username` 必须唯一。
-- `monthstart` 自动限制在 `1-28`。
+- 同名服务监测按配置顺序分配显示名称，例如两个 `web` 分别显示为 `web` 和 `web (2)`。显式配置的名称优先保留。
+- `monthstart` 是服务端本地时区的月结日，范围为 `1-28`。每个周期以节点首次上报的接收、发送累计字节数分别作为基线。节点或服务端在月结时离线，恢复上报后开始统计当期流量。离线期间的字节无法按月拆分。
+- 本期累计按收发方向分别记录。节点离线时保留最后一次读数及本期用量。服务端根据上一次读数的时间和主机运行时间判断期间是否重启。即使新计数已追平或超过旧值，确认重启后也会计入该次启动以来的流量。旧状态缺少观测时间时，累计读数与运行时间同时回落也可识别重启。仅累计读数下降时，保留此前已观测的用量并从新读数继续统计。接口增删期间的流量和重启前尚未上报的字节无法从两次采样还原。
+- `month_network_in` 和 `month_network_out` 是本期已观测的收、发字节数，也可用于 Watchdog。旧公式 `network_out - last_network_out` 仍可使用。网卡重置后，若本期累计已超过网卡当前读数，对应的 `last_network_*` 偏移值可以为负。
+- 旧版 `stats.json` 按文件中的 `updated` 时间推断已有基线的周期。缺少该时间时会保留已有的非零基线。主文件缺失或损坏时，服务端会尝试读取旧版留下的 `stats.json~`。旧文件已混入上期流量时，升级无法还原准确的月初读数。
 - `port` 自动限制在 `1-65535`。
 - `interval` 最小为 1 秒；Watchdog 中表示通知冷却时间，不是客户端采集间隔。
 - 配置写入前会创建 `config.json.bak-*`，最多保留 10 份。
@@ -257,13 +303,15 @@ cpu>90 && load_1>5 && username!='s01'
 username='节点一号'&name='上海节点'&location='中国 🇨🇳'&type='云主机'
 ```
 
-字段名必须使用系统定义的英文名称。可用字段包括：`username`、`name`、`type`、`host`、`location`、`load_1`、`load_5`、`load_15`、`cpu`、`memory_total`、`memory_used`、`swap_total`、`swap_used`、`hdd_total`、`hdd_used`、`network_rx`、`network_tx`、`network_in`、`network_out`、`last_network_in`、`last_network_out`、`ping_10010`、`ping_189`、`ping_10086`、`time_10010`、`time_189`、`time_10086`、`tcp_count`、`udp_count`、`process_count`、`thread_count`、`io_read`、`io_write`、`online4`、`online6`。
+字段名必须使用系统定义的英文名称。可用字段包括：`username`、`name`、`type`、`host`、`location`、`load_1`、`load_5`、`load_15`、`cpu`、`memory_total`、`memory_used`、`swap_total`、`swap_used`、`hdd_total`、`hdd_used`、`network_rx`、`network_tx`、`network_in`、`network_out`、`last_network_in`、`last_network_out`、`month_network_in`、`month_network_out`、`ping_10010`、`ping_189`、`ping_10086`、`time_10010`、`time_189`、`time_10086`、`tcp_count`、`udp_count`、`process_count`、`thread_count`、`io_read`、`io_write`、`online4`、`online6`。
 
-客户端断开 25 秒后仍未重连，服务端才计算离线规则，避免短暂网络波动触发告警。每个节点、每条规则分别记录冷却时间。
+客户端断开 25 秒后仍未重连，服务端才计算离线规则。热重载会保留已开始的等待时间。服务重启时，对于已记录为在线或正在等待恢复的节点，会重新留出 25 秒供客户端连接。禁用节点不会触发离线通知。
+
+每个节点、每条规则分别记录通知冷却时间。服务端在发送回调前将通知时间写入 `stats.json`，重启或调整规则顺序后仍沿用该时间。修改规则名称、条件或回调地址会启用新的通知记录。
 
 ### SSL 证书
 
-证书检查使用 Go `crypto/tls`，不再调用外部 `openssl`。服务端记录到期时间、剩余天数和域名匹配状态，并保留原来的 7/3/1 天通知档位与冷却时间。
+证书检查使用 Go `crypto/tls`。服务端记录到期时间、剩余天数和域名匹配状态。7、3、1 天三个到期提醒档位各有 20 小时冷却，域名不匹配提醒有 24 小时冷却。通知时间随 `stats.json` 保存，重启后会重新检查证书并沿用已有冷却时间。
 
 回调默认校验 HTTPS 证书。仅在必须兼容自签名回调服务时设置：
 
@@ -334,11 +382,19 @@ tests/docker-smoke.sh
 # Compose 配置
 docker compose -f docker-compose-server.yml config
 docker compose -f docker-compose-client.yml config
+docker compose -f docker-compose-client.yml -f docker-compose-client.host-os.yml config
 ```
 
-Docker 联通测试在 Linux 上覆盖客户端的 `host` 网络和 `pid` 模式；Docker Desktop 未启用 Host Networking 时会明确提示并使用隔离 bridge 完成本地协议测试。
+发布客户端镜像时，使用 Buildx 一次构建并推送三个架构。
 
-CI 还会运行 Chromium 行为测试、Docker 服务端/客户端联通测试，并验证客户端镜像可同时构建为 AMD64 和 ARM64。
+```bash
+docker buildx build --pull --platform linux/amd64,linux/arm64,linux/arm/v7 \
+  -f Dockerfile.client -t cppla/serverstatus:client --push .
+```
+
+Docker 联通测试在 Linux Docker Engine 上覆盖客户端的 `host` 网络和 `pid` 模式。在 Docker Desktop 上，测试使用独立的 bridge 网络验证客户端上报。
+
+CI 还会运行 Chromium 行为测试、Docker 服务端/客户端联通测试，并验证客户端镜像可同时构建为 AMD64、ARM64 和 ARMv7。
 
 ## 从旧服务端迁移
 
@@ -348,7 +404,7 @@ CI 还会运行 Chromium 行为测试、Docker 服务端/客户端联通测试�
 4. 删除旧的 nginx、`manage_api.py`、`sergate` 启动或监督配置。
 5. 启动 Go 服务端后检查 `/api/health`，再观察客户端自动重连。
 
-`stats.json` 会按节点的 `name/type/host/location` 恢复月流量基线。修改这些身份字段会被视为新节点。
+`stats.json` 现在按客户端登录用户名恢复月流量，允许重排节点或修改显示名称和位置。升级旧文件时，旧记录与当前配置的 `name/type/host/location` 必须一一对应才能迁移。信息重复的节点会从下一次上报重新开始统计。
 
 
 ## 致谢
