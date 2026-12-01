@@ -13,8 +13,8 @@ for (const compact of [false, true]) {
 
     const items = page => page.locator(compact ? '#sslCards .card' : '#sslBody tr');
     const badge = item => item.locator(compact ? '.card-header .badge' : 'td:last-child .badge');
-    const remaining = item => item.locator(compact ? '.kvlist > div:nth-child(3) > span:last-child' : 'td:nth-child(4)');
-    const expiry = item => item.locator(compact ? '.kvlist > div:nth-child(4) > span:last-child' : 'td:nth-child(5)');
+    const remaining = item => compact ? item.getByText('剩余', { exact: true }).locator('+ span') : item.locator('td:nth-child(5)');
+    const expiry = item => compact ? item.getByText('到期', { exact: true }).locator('+ span') : item.locator('td:nth-child(6)');
     const risk = page => page.locator('#overviewCards .overview-card', { hasText: '证书风险' }).locator('.value');
 
     async function openSSL(page, getCertificates) {
@@ -57,21 +57,30 @@ for (const compact of [false, true]) {
       }
     });
 
-    test('polling updates success, failure and recovery without stale expiry or errors', async ({ page }) => {
-      let current = { ...certificate };
+    test('polling updates the issuer, expiry and status after certificate changes', async ({ page }) => {
+      let current = { ...certificate, issuer: 'Google Trust Services', issuer_cn: 'WR1' };
       await openSSL(page, () => [current]);
       const item = items(page);
+      const issuer = item.locator('.cert-issuer');
+      const label = compact ? item.getByText('签发机构', { exact: true }) : page.getByRole('columnheader', { name: '签发机构' });
+      await expect(label).toBeVisible();
+      await expect(issuer).toHaveText('Google Trust Services');
+      await expect(issuer).toHaveAttribute('title', 'Google Trust Services · WR1');
       await expect(badge(item)).toHaveText('正常');
       await expect(risk(page)).toHaveText('0');
 
-      current = { ...certificate, error };
+      current = { ...current, error };
       await expect(badge(item)).toHaveText('检测失败');
+      await expect(issuer).toHaveText('—');
+      await expect(issuer).not.toHaveAttribute('title', /WR1/);
       await expect(remaining(item)).toHaveText('-');
       await expect(expiry(item)).toHaveText('-');
       await expect(risk(page)).toHaveText('1');
 
-      current = { ...certificate, expire_ts: 2_100_000_000, expire_days: 90 };
+      current = { ...certificate, issuer: "Let's Encrypt", issuer_cn: 'Example "A" & B', expire_ts: 2_100_000_000, expire_days: 90 };
       await expect(badge(item)).toHaveText('正常');
+      await expect(issuer).toHaveText("Let's Encrypt");
+      await expect(issuer).toHaveAttribute('title', "Let's Encrypt · " + current.issuer_cn);
       await expect(badge(item)).toHaveClass('badge ok');
       await expect(badge(item)).toHaveAttribute('title', '');
       await expect(remaining(item)).toHaveText(compact ? '90 天' : '90');
@@ -79,6 +88,17 @@ for (const compact of [false, true]) {
       await expect(expiry(item)).toHaveText(compact ? date.slice(0, 10) : date.replace('T', ' ').replace(/\.\d+Z/, ''));
       await expect(risk(page)).toHaveText('0');
       await expect(item).not.toHaveClass(/alert-/);
+    });
+
+    test('older snapshots and pending checks show an unknown issuer', async ({ page }) => {
+      await openSSL(page, () => [
+        { ...certificate, name: 'legacy' },
+        { ...certificate, name: 'pending', expire_ts: 0, issuer: 'Old CA' },
+        { ...certificate, name: 'observed', mismatch: true, issuer: 'ZeroSSL' }
+      ]);
+      const issuers = items(page).locator('.cert-issuer');
+      await expect(issuers).toHaveText(['—', '—', 'ZeroSSL']);
+      await expect(badge(items(page).filter({ hasText: 'observed' }))).toHaveText('域名不匹配');
     });
   });
 }

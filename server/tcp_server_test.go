@@ -50,10 +50,22 @@ func TestAgentProtocolAndTrafficState(t *testing.T) {
 	if _, err := fmt.Fprintln(connection, "pong on"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fmt.Fprintln(connection, `update {"network_in":0}`); err != nil {
+	if _, err := fmt.Fprintln(connection, `update {"network_in":0,"cpu":0,"ping_10010":0,"PING_189":0,"ping_10086":null,"time_10010":-1,"tcp":0}`); err != nil {
 		t.Fatal(err)
 	}
 	readContains(t, reader, "0")
+	partial := app.SnapshotStats()["servers"].([]any)[0].(map[string]any)
+	wantMissing := []string{
+		"uptime", "load_1", "load_5", "load_15", "ping_10086", "time_189", "time_10086",
+		"udp_count", "process_count", "thread_count", "network_rx", "network_tx",
+		"memory_total", "memory_used", "swap_total", "swap_used", "hdd_total", "hdd_used", "io_read", "io_write",
+	}
+	if missing, ok := partial["missing_metrics"].([]string); !ok || !slices.Equal(missing, wantMissing) {
+		t.Fatalf("missing or null telemetry: got %v, want %v", missing, wantMissing)
+	}
+	if partial["cpu"] != 0 || partial["ping_10086"] != float64(0) || partial["udp_count"] != int64(0) || partial["time_10010"] != int64(-1) {
+		t.Fatalf("legacy telemetry values changed: %#v", partial)
+	}
 	online6 := true
 	update := AgentStats{
 		Uptime: 90061, Load1: 1.25, Load5: 1, Load15: 0.75, CPU: 33.5, CPUCores: 4, CPUModel: "Test CPU",
@@ -76,6 +88,9 @@ func TestAgentProtocolAndTrafficState(t *testing.T) {
 	})
 
 	current := app.SnapshotStats()["servers"].([]any)[0].(map[string]any)
+	if _, ok := current["missing_metrics"]; ok {
+		t.Fatalf("complete update marked metrics missing: %v", current["missing_metrics"])
+	}
 	if current["last_network_in"] != int64(0) || current["last_network_out"] != int64(2_000_000) {
 		t.Fatalf("explicit zero and omitted counters were not distinguished: %#v", current)
 	}
@@ -91,6 +106,10 @@ func TestAgentProtocolAndTrafficState(t *testing.T) {
 		t.Fatal(err)
 	}
 	readContains(t, reader, "0")
+	missing, _ := app.SnapshotStats()["servers"].([]any)[0].(map[string]any)["missing_metrics"].([]string)
+	if !slices.Contains(missing, "tcp_count") || !slices.Contains(missing, "ping_10010") {
+		t.Fatalf("omitted metrics carried over from the previous update: %v", missing)
+	}
 	result, apiErr = app.ResetTraffic("s01")
 	if apiErr != nil {
 		t.Fatal(apiErr)

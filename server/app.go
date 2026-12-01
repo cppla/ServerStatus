@@ -363,6 +363,9 @@ func (a *App) snapshotStatsLocked(runtime RuntimeConfig, persist bool) map[strin
 		}
 		if node.Connected && node.HasUpdate {
 			s := node.Stats
+			if len(s.missingMetrics) > 0 {
+				base["missing_metrics"] = s.missingMetrics
+			}
 			base["online4"] = node.Online4
 			base["online6"] = node.Online6
 			base["uptime"] = formatUptime(s.Uptime)

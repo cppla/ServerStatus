@@ -99,6 +99,7 @@ func (s *AgentServer) handleConnection(conn net.Conn) {
 		return
 	}
 	legacyNames := legacyMonitorOrder(monitors)
+	reportedFields := make(map[string]*reportedField)
 
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 	scanner := bufio.NewScanner(reader)
@@ -114,10 +115,9 @@ func (s *AgentServer) handleConnection(conn net.Conn) {
 				return
 			}
 		case strings.HasPrefix(line, "update"):
-			body := strings.TrimSpace(strings.TrimPrefix(line, "update"))
-			// An omitted counter cannot establish a billing baseline. Zero can.
-			update := AgentStats{NetworkIn: -1, NetworkOut: -1}
-			if err := json.Unmarshal([]byte(body), &update); err != nil {
+			body := []byte(strings.TrimSpace(strings.TrimPrefix(line, "update")))
+			update, err := decodeAgentStats(body, reportedFields)
+			if err != nil {
 				if s.app.agentPong(username, connectionID) {
 					_, _ = io.WriteString(conn, "1\n")
 				}
@@ -141,6 +141,50 @@ func (s *AgentServer) handleConnection(conn net.Conn) {
 			}
 		}
 	}
+}
+
+var liveAgentMetrics = [...]string{
+	"uptime", "load_1", "load_5", "load_15", "ping_10010", "ping_189", "ping_10086",
+	"time_10010", "time_189", "time_10086", "tcp", "udp", "process", "thread",
+	"network_rx", "network_tx", "cpu", "memory_total", "memory_used", "swap_total", "swap_used",
+	"hdd_total", "hdd_used", "io_read", "io_write",
+}
+
+// A non-null field decodes to a pointer to this zero-size type. Its value
+// has already been decoded into AgentStats, so there is no need to copy it.
+type reportedField struct{}
+
+func (*reportedField) UnmarshalJSON([]byte) error { return nil }
+
+func decodeAgentStats(body []byte, reported map[string]*reportedField) (AgentStats, error) {
+	// An omitted traffic counter cannot establish a billing baseline. Zero can.
+	update := AgentStats{NetworkIn: -1, NetworkOut: -1}
+	if err := json.Unmarshal(body, &update); err != nil {
+		return AgentStats{}, err
+	}
+	// Keep the original values for watchdogs and API consumers. The dashboard
+	// also needs to know which zeroes came from absent or null JSON fields.
+	clear(reported)
+	if err := json.Unmarshal(body, &reported); err != nil {
+		return AgentStats{}, err
+	}
+	for key, value := range reported {
+		// Struct decoding accepts case-insensitive field names.
+		if canonical := strings.ToLower(key); key != canonical && value != nil {
+			reported[canonical] = value
+		}
+	}
+	for _, name := range liveAgentMetrics {
+		if reported[name] != nil {
+			continue
+		}
+		switch name {
+		case "tcp", "udp", "process", "thread":
+			name += "_count"
+		}
+		update.missingMetrics = append(update.missingMetrics, name)
+	}
+	return update, nil
 }
 
 // Official legacy clients serialize their configured names in sorted order.

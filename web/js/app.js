@@ -41,6 +41,8 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 const num = (v) => typeof v === 'number' && Number.isFinite(v) ? v : 0;
+const hasReading = (v) => Number.isFinite(v) && v >= 0;
+const percentLabel = (v) => hasReading(v) ? v.toFixed(0) + '%' : '—';
 
 function debounce(fn, wait){
   let timer = 0;
@@ -57,7 +59,8 @@ function debounce(fn, wait){
   };
   return wrapped;
 }
-function isCompactLayout(){ return window.innerWidth <= 700; }
+const compactLayoutQuery = window.matchMedia('(max-width: 700px)');
+function isCompactLayout(){ return compactLayoutQuery.matches; }
 function clearHTML(id){
   const el = $(id);
   if(el && el.innerHTML) el.innerHTML = '';
@@ -68,12 +71,12 @@ function htmlElement(html){
   return tpl.content.firstElementChild;
 }
 
-function humanMinMBFromKiB(kib){ return humanMinMBFromB(num(kib) * 1024); }
-function humanMinMBFromMiB(mib){ return humanMinMBFromB(num(mib) * 1024 * 1024); }
-function humanMinMBFromB(bytes){ return humanBytes(num(bytes), 1000 * 1000); }
-function humanMinKBFromB(bytes){ return humanBytes(num(bytes), 1000); }
+function humanMinMBFromKiB(kib){ return hasReading(kib) ? humanMinMBFromB(kib * 1024) : '—'; }
+function humanMinMBFromMiB(mib){ return hasReading(mib) ? humanMinMBFromB(mib * 1024 * 1024) : '—'; }
+function humanMinMBFromB(bytes){ return humanBytes(bytes, 1000 * 1000); }
+function humanMinKBFromB(bytes){ return humanBytes(bytes, 1000); }
 function humanBytes(bytes, minUnit){
-  if(!Number.isFinite(bytes)) return '-';
+  if(!hasReading(bytes)) return '—';
   const units = ['B','KB','MB','GB','TB','PB'];
   let index = minUnit >= 1000 * 1000 ? 2 : minUnit >= 1000 ? 1 : 0;
   let divisor = Math.pow(1000, index);
@@ -172,28 +175,46 @@ function osLabel(os){
   return String(os).charAt(0).toUpperCase() + String(os).slice(1);
 }
 
-function lossValues(s){
-  return [s.ping_10010, s.ping_189, s.ping_10086].map(p => clamp(num(p), 0, 100));
+const ALERT_LIMITS = { cpu: 75, mem: 80, hdd: 85, swap: 80, loss: 30 };
+const LOSS_LABELS = ['联通丢包','电信丢包','移动丢包'];
+const snapshotMetrics = new WeakMap();
+function alertLevel(kind, value){
+  if(!hasReading(value)) return '';
+  if(value >= (kind === 'loss' ? 40 : 90)) return 'critical';
+  return value >= ALERT_LIMITS[kind] ? 'warning' : '';
+}
+function percentUsed(used, total){
+  return hasReading(used) && hasReading(total) && total > 0 ? used / total * 100 : null;
 }
 
 function metrics(s){
+  const cached = snapshotMetrics.get(s);
+  if(cached) return cached;
   const online = !!(s.online4 || s.online6);
-  const memPct = s.memory_total ? s.memory_used / s.memory_total * 100 : 0;
-  const hddPct = s.hdd_total ? s.hdd_used / s.hdd_total * 100 : 0;
+  const memPct = online ? percentUsed(s.memory_used, s.memory_total) : null;
+  const hddPct = online ? percentUsed(s.hdd_used, s.hdd_total) : null;
   const monthIn = Number.isFinite(s.month_network_in) ? s.month_network_in : Math.max(0, num(s.network_in) - num(s.last_network_in));
   const monthOut = Number.isFinite(s.month_network_out) ? s.month_network_out : Math.max(0, num(s.network_out) - num(s.last_network_out));
   const traffic = monthIn + monthOut;
-  const losses = lossValues(s);
-  const loss = Math.max(...losses);
-  const blocked = online && losses.every(p => p >= 100);
-  const resourceCritical = online && (num(s.cpu) >= 90 || memPct >= 90 || hddPct >= 90);
-  const resourceWarning = online && (num(s.cpu) >= 75 || memPct >= 80 || hddPct >= 85);
-  const lossCritical = online && loss >= 40;
-  const lossWarning = online && !lossCritical && loss >= 30;
-  const critical = online && (resourceCritical || blocked || lossCritical);
-  const warning = online && (resourceWarning || lossWarning);
-  const rowLevel = !online || critical ? 'critical' : (resourceWarning || lossWarning ? 'warning' : '');
-  return { online, memPct, hddPct, monthIn, monthOut, traffic, loss, blocked, alert: critical || warning, rowLevel };
+  const losses = [s.ping_10010, s.ping_189, s.ping_10086].map(v => online && hasReading(v) ? Math.min(v, 100) : null);
+  const loss = Math.max(...losses.map(v => v ?? -1));
+  const blocked = losses.every(p => p === 100);
+  const reasons = { warning: [], critical: [] };
+  function check(kind, label, value){
+    const level = alertLevel(kind, value);
+    if(level) reasons[level].push(label + ' ' + percentLabel(value));
+  }
+  if(online){
+    check('cpu', 'CPU', s.cpu);
+    check('mem', '内存', memPct);
+    check('hdd', '磁盘', hddPct);
+    if(blocked) reasons.critical.push('三网丢包 100%');
+    else losses.forEach((v, i) => check('loss', LOSS_LABELS[i], v));
+  }
+  const rowLevel = reasons.critical.length ? 'critical' : reasons.warning.length ? 'warning' : '';
+  const result = { online, memPct, hddPct, monthIn, monthOut, traffic, losses, loss, blocked, alert: !!rowLevel, rowLevel, reasons: reasons[rowLevel] || [] };
+  snapshotMetrics.set(s, result);
+  return result;
 }
 
 let nextStatsRequest = 0;
@@ -212,18 +233,23 @@ async function fetchData(){
     }
     S.updated = Number(data.updated || 0);
     S.servers = (data.servers || []).map((server, index) => {
+      // Servers may retain numeric placeholders for older API consumers.
+      if(Array.isArray(server.missing_metrics)){
+        for(const field of server.missing_metrics) delete server[field];
+      }
       const base = [server.name || '-', server.location || '-', server.type || '-'].join('|');
       const key = `${base}#${index + 1}`;
       server._key = key;
       server._order = index;
       if(!S.hist[key]) S.hist[key] = { cu: [], ct: [], cm: [] };
       if(!S.loadHist[key]) S.loadHist[key] = { l1: [], l5: [], l15: [] };
-      pushHistory(S.hist[key].cu, server.ping_10010 >= 100 ? null : server.time_10010);
-      pushHistory(S.hist[key].ct, server.ping_189 >= 100 ? null : server.time_189);
-      pushHistory(S.hist[key].cm, server.ping_10086 >= 100 ? null : server.time_10086);
-      pushHistory(S.loadHist[key].l1, server.load_1);
-      pushHistory(S.loadHist[key].l5, server.load_5);
-      pushHistory(S.loadHist[key].l15, server.load_15);
+      const live = server.online4 || server.online6 ? server : {};
+      pushHistory(S.hist[key].cu, live.ping_10010 >= 100 ? null : live.time_10010);
+      pushHistory(S.hist[key].ct, live.ping_189 >= 100 ? null : live.time_189);
+      pushHistory(S.hist[key].cm, live.ping_10086 >= 100 ? null : live.time_10086);
+      pushHistory(S.loadHist[key].l1, live.load_1);
+      pushHistory(S.loadHist[key].l5, live.load_5);
+      pushHistory(S.loadHist[key].l15, live.load_15);
       return server;
     });
     S.ssl = data.sslcerts || [];
@@ -389,17 +415,22 @@ function renderOsOptions(){
 }
 
 function protoPill(s){
-  const m = metrics(s);
-  const proto = m.online ? (s.online4 && s.online6 ? '双栈' : (s.online4 ? 'IPv4' : 'IPv6')) : '离线';
-  return `<span class="pill ${m.online ? 'on' : 'off'}">${proto}</span>`;
+  const online = s.online4 || s.online6;
+  const proto = online ? (s.online4 && s.online6 ? '双栈' : (s.online4 ? 'IPv4' : 'IPv6')) : '离线';
+  return `<span class="pill ${online ? 'on' : 'off'}">${proto}</span>`;
 }
 function protoSignal(s){
-  const m = metrics(s);
-  const v4 = m.online && !!s.online4;
-  const v6 = m.online && !!s.online6;
-  const state = !m.online ? 'offline' : (v4 && v6 ? 'dual' : (v4 ? 'ipv4' : 'ipv6'));
-  const label = !m.online ? '离线' : (v4 && v6 ? '双栈在线' : (v4 ? 'IPv4 在线' : 'IPv6 在线'));
+  const v4 = !!s.online4, v6 = !!s.online6;
+  const state = v4 && v6 ? 'dual' : v4 ? 'ipv4' : v6 ? 'ipv6' : 'offline';
+  const label = { offline: '离线', dual: '双栈在线', ipv4: 'IPv4 在线', ipv6: 'IPv6 在线' }[state];
   return `<span class="proto-signal" data-state="${state}" data-v4="${v4 ? 1 : 0}" data-v6="${v6 ? 1 : 0}" aria-label="${esc(label)}"><i class="v4"></i><i class="v6"></i></span>`;
+}
+function nodeStatusHTML(m){
+  const state = m.online ? m.rowLevel : 'offline';
+  if(!state) return '';
+  const labels = { offline: '× 离线', warning: '⚠ 在线告警', critical: '! 在线严重' };
+  const reason = m.reasons.length ? `<span class="node-alert-reason">${esc(m.reasons.join('、'))}</span>` : '';
+  return `<span class="node-alert"><span class="node-status" data-state="${state}">${labels[state]}</span>${reason}</span>`;
 }
 const VIRT_PALETTE = ['#06b6d4','#8b5cf6','#10b981','#f59e0b','#3b82f6','#14b8a6','#6366f1','#a855f7','#22c55e','#eab308'];
 function stableHash(value){
@@ -420,25 +451,21 @@ function virtPill(type){
   const text = raw || '-';
   return `<span class="virt-pill" style="--virt:${virtColor(raw)}" title="虚拟化：${esc(text)}">${esc(text)}</span>`;
 }
-function trafficCaps(s, small){
-  const m = metrics(s);
+function trafficCaps(m, small){
   const heavy = m.traffic >= 1000 * 1000 * 1000 * 1000;
   return `<span class="caps-traffic duo ${heavy ? 'heavy' : 'normal'}${small ? ' sm' : ''}" title="本月下行 | 上行"><span class="half in">${humanMinMBFromB(m.monthIn)}</span><span class="half out">${humanMinMBFromB(m.monthOut)}</span></span>`;
 }
 function loadCellHTML(s){
-  const load = s.load_1 === -1 ? '–' : num(s.load_1).toFixed(2);
+  const load = hasReading(s.load_1) ? s.load_1.toFixed(2) : '—';
   const cores = cpuCoreLabel(s);
   if(!cores) return esc(load);
   return `<span class="load-with-cores" title="负载 ${esc(load)} / CPU ${esc(cores)}"><span class="load-value">${esc(load)}</span><span class="load-core-bubble">${esc(cores)}</span></span>`;
 }
 function gaugeHTML(type, value, partial = false){
-  const pct = clamp(num(value), 0, 100);
-  const thresholds = {
-    cpu: { warn: 75, bad: 90 },
-    mem: { warn: 80, bad: 90 },
-    hdd: { warn: 85, bad: 90 }
-  }[type] || { warn: 75, bad: 90 };
-  const warnAttr = pct >= thresholds.bad ? 'data-bad' : (pct >= thresholds.warn ? 'data-warn' : '');
+  if(!hasReading(value)) return '—';
+  const pct = clamp(value, 0, 100);
+  const level = alertLevel(type, pct);
+  const warnAttr = level === 'critical' ? 'data-bad' : level === 'warning' ? 'data-warn' : '';
   const label = type === 'cpu' ? 'CPU' : type === 'mem' ? '内存' : '硬盘';
   return `<div class="gauge-half" data-type="${type}" ${warnAttr} style="--p:${(pct / 100).toFixed(3)}" title="${label}${partial ? '（仅含已采集磁盘）' : ''} ${pct.toFixed(0)}%">
     <svg viewBox="0 0 100 50" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><path class="track" d="M10 50 A40 40 0 0 1 90 50" /><path class="arc" d="M10 50 A40 40 0 0 1 90 50" /></svg>
@@ -447,39 +474,36 @@ function gaugeHTML(type, value, partial = false){
 }
 function resourceMeter(label, value, pct, kind){
   const safePct = clamp(num(pct), 0, 100);
-  const thresholds = {
-    cpu: { warn: 75, bad: 90 },
-    mem: { warn: 80, bad: 90 },
-    swap: { warn: 80, bad: 90 },
-    hdd: { warn: 85, bad: 90 }
-  }[kind] || { warn: 75, bad: 90 };
-  const level = safePct >= thresholds.bad ? 'bad' : (safePct >= thresholds.warn ? 'warn' : 'ok');
+  const severity = alertLevel(kind, pct);
+  const level = !hasReading(pct) ? 'unknown' : severity === 'critical' ? 'bad' : severity === 'warning' ? 'warn' : 'ok';
   return `<div class="resource-meter" data-kind="${esc(kind)}" data-level="${level}" style="--p:${safePct.toFixed(1)}%">
     <div class="resource-meter-head"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>
     <div class="resource-track"><i></i></div>
   </div>`;
 }
 function detailResourceHTML(s, m){
-  const swapPct = s.swap_total ? num(s.swap_used) / num(s.swap_total) * 100 : 0;
+  const swapPct = percentUsed(s.swap_used, s.swap_total);
   return `
-    ${resourceMeter('CPU', `${num(s.cpu).toFixed(0)}%`, num(s.cpu), 'cpu')}
+    ${resourceMeter('CPU', percentLabel(s.cpu), s.cpu, 'cpu')}
     ${resourceMeter('内存', `${humanMinMBFromKiB(s.memory_used)} / ${humanMinMBFromKiB(s.memory_total)}`, m.memPct, 'mem')}
     ${resourceMeter('虚存', `${humanMinMBFromKiB(s.swap_used)} / ${humanMinMBFromKiB(s.swap_total)}`, swapPct, 'swap')}
     ${resourceMeter(s.hdd_incomplete ? '硬盘（仅含已采集磁盘）' : '硬盘', `${humanMinMBFromMiB(s.hdd_used)} / ${humanMinMBFromMiB(s.hdd_total)}`, m.hddPct, 'hdd')}
     <div class="resource-mini"><span>IO</span><strong>读 ${humanMinMBFromB(s.io_read)} / 写 ${humanMinMBFromB(s.io_write)}</strong></div>`;
 }
-function packetLossLine(s){
-  return [s.ping_10010, s.ping_189, s.ping_10086].map(p => `${clamp(num(p), 0, 100).toFixed(0)}%`).join('|');
-}
 function chartLegend(series){
   return `<div class="chart-legend">${series.map(item => `<span><i style="background:${esc(item.color)}"></i>${esc(item.label)}</span>`).join('')}</div>`;
 }
-function buckets(s){
-  return `<div class="buckets" title="联通 / 电信 / 移动">${[s.ping_10010, s.ping_189, s.ping_10086].map(p => {
-    const v = clamp(num(p), 0, 100);
-    const level = v >= 40 ? 'bad' : (v >= 30 ? 'warn' : 'ok');
-    return `<div class="bucket" data-lv="${level}"><span style="--h:${v}%"></span><label>${v.toFixed(0)}%</label></div>`;
+function buckets(losses){
+  return `<div class="buckets" title="联通 / 电信 / 移动">${losses.map(v => {
+    if(v === null) return '<div class="bucket" data-lv="unknown"><label>—</label></div>';
+    const severity = alertLevel('loss', v);
+    const level = severity === 'critical' ? 'bad' : severity === 'warning' ? 'warn' : 'ok';
+    return `<div class="bucket" data-lv="${level}"><span style="--h:${v}%"></span><label>${percentLabel(v)}</label></div>`;
   }).join('')}</div>`;
+}
+function networkRate(s){
+  if(!hasReading(s.network_rx) && !hasReading(s.network_tx)) return '—';
+  return humanMinKBFromB(s.network_rx) + ' | ' + humanMinKBFromB(s.network_tx);
 }
 
 function serverRowSignature(s, m){
@@ -494,23 +518,23 @@ function serverRowSignature(s, m){
 }
 
 function serverRowHTML(s, m, signature){
-  const netNow = `${humanMinKBFromB(s.network_rx)} | ${humanMinKBFromB(s.network_tx)}`;
+  const live = m.online ? s : {};
   const netTotal = `${humanMinMBFromB(s.network_in)} | ${humanMinMBFromB(s.network_out)}`;
   const alertClass = m.rowLevel ? ` alert-${m.rowLevel}` : '';
   return `<tr data-key="${esc(s._key)}" data-online="${m.online ? 1 : 0}" data-sig="${esc(signature)}" class="row-server${alertClass}${osClass(s.os)}" style="cursor:${m.online ? 'pointer' : 'default'};">
     <td>${protoSignal(s)}</td>
-    <td>${trafficCaps(s)}</td>
-    <td><span class="node-name" title="${esc(s.name || '-')}">${esc(s.name || '-')}</span></td>
+    <td>${trafficCaps(m)}</td>
+    <td><span class="node-name" title="${esc(s.name || '-')}">${esc(s.name || '-')}</span>${nodeStatusHTML(m)}</td>
     <td>${virtPill(s.type)}</td>
     <td>${esc(s.location || '-')}</td>
-    <td>${esc(s.uptime || '-')}</td>
-    <td>${loadCellHTML(s)}</td>
-    <td>${netNow}</td>
+    <td>${esc(live.uptime || '—')}</td>
+    <td>${loadCellHTML(live)}</td>
+    <td>${networkRate(live)}</td>
     <td>${netTotal}</td>
-    <td>${m.online ? gaugeHTML('cpu', s.cpu) : '-'}</td>
-    <td>${m.online ? gaugeHTML('mem', m.memPct) : '-'}</td>
-    <td>${m.online ? gaugeHTML('hdd', m.hddPct, s.hdd_incomplete) : '-'}</td>
-    <td>${buckets(s)}</td>
+    <td>${gaugeHTML('cpu', live.cpu)}</td>
+    <td>${gaugeHTML('mem', m.memPct)}</td>
+    <td>${gaugeHTML('hdd', m.hddPct, s.hdd_incomplete)}</td>
+    <td>${buckets(m.losses)}</td>
   </tr>`;
 }
 
@@ -551,19 +575,22 @@ function renderServersCards(){
   const wrap = $('serversCards');
   wrap.innerHTML = visibleServers().map(s => {
     const m = metrics(s);
+    const live = m.online ? s : {};
     const alertClass = m.rowLevel ? ` alert-${m.rowLevel}` : '';
     const spec = serverSpecLabel(s);
     return `<div class="card${m.online ? '' : ' offline'}${alertClass}${osClass(s.os)}" data-key="${esc(s._key)}" data-online="${m.online ? 1 : 0}">
-      <div class="card-header"><div class="card-title">${esc(s.name || '-')}${spec ? `<span class="card-spec-chip" title="CPU 核心 / 总内存">${esc(spec)}</span>` : ''} <span class="tag">${esc(s.location || '-')}</span></div>${protoPill(s)}</div>
+      <div class="card-header"><div class="card-title">${esc(s.name || '-')}${spec ? `<span class="card-spec-chip" title="CPU 核心 / 总内存">${esc(spec)}</span>` : ''} <span class="tag">${esc(s.location || '-')}</span></div>${m.online ? protoPill(s) : ''}</div>
+      ${nodeStatusHTML(m)}
       <div class="kvlist">
-        <div><span class="key">负载</span><span>${s.load_1 === -1 ? '–' : num(s.load_1).toFixed(2)}</span></div>
-        <div><span class="key">在线</span><span>${esc(s.uptime || '-')}</span></div>
-        <div><span class="key">月流量</span><span>${trafficCaps(s, true)}</span></div>
-        <div><span class="key">网络</span><span>${humanMinKBFromB(s.network_rx)} | ${humanMinKBFromB(s.network_tx)}</span></div>
-        <div><span class="key">CPU</span><span>${num(s.cpu).toFixed(0)}%</span></div>
-        <div><span class="key">内存</span><span>${m.memPct.toFixed(0)}%</span></div>
+        <div><span class="key">负载</span><span>${hasReading(live.load_1) ? live.load_1.toFixed(2) : '—'}</span></div>
+        <div><span class="key">在线</span><span>${esc(live.uptime || '—')}</span></div>
+        <div><span class="key">月流量</span><span>${trafficCaps(m, true)}</span></div>
+        ${m.online ? '' : `<div><span class="key">总流量 ↓|↑</span><span>${humanMinMBFromB(s.network_in)} | ${humanMinMBFromB(s.network_out)}</span></div>`}
+        <div><span class="key">网络</span><span>${networkRate(live)}</span></div>
+        <div><span class="key">CPU</span><span>${percentLabel(live.cpu)}</span></div>
+        <div><span class="key">内存</span><span>${percentLabel(m.memPct)}</span></div>
       </div>
-      ${buckets(s)}
+      ${buckets(m.losses)}
     </div>`;
   }).join('') || '<div class="empty-state">无数据</div>';
 }
@@ -622,14 +649,20 @@ function sslStatus(c){
   if(c.expire_days <= 7) return { cls: 'warn', status: '将到期' };
   return { cls: 'ok', status: '正常' };
 }
+function certIssuerHTML(c){
+  const issuer = c.issuer || c.issuer_cn;
+  if(c.error || !c.expire_ts || !issuer) return '<span class="cert-issuer">—</span>';
+  const title = c.issuer_cn && c.issuer_cn !== issuer ? ` title="${esc(issuer)} · ${esc(c.issuer_cn)}"` : '';
+  return `<span class="cert-issuer"${title}>${esc(issuer)}</span>`;
+}
 function renderSSL(){
   $('sslBody').innerHTML = S.ssl.map(c => {
     const { cls, status } = sslStatus(c);
     const hasExpiry = !c.error && !!c.expire_ts;
     const dt = hasExpiry ? new Date(c.expire_ts * 1000).toISOString().replace('T',' ').replace(/\.\d+Z/,'') : '-';
     const alertClass = cls === 'err' ? 'alert-critical' : cls === 'warn' ? 'alert-warning' : '';
-    return `<tr class="${alertClass}"><td>${esc(c.name || '-')}</td><td>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</td><td>${esc(c.port || 443)}</td><td><span class="badge ${cls}">${esc(hasExpiry ? c.expire_days : '-')}</span></td><td>${dt}</td><td><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></td></tr>`;
-  }).join('') || `<tr><td colspan="6" class="muted" style="text-align:center;padding:1rem;">无证书数据</td></tr>`;
+    return `<tr class="${alertClass}"><td>${esc(c.name || '-')}</td><td>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</td><td>${certIssuerHTML(c)}</td><td>${esc(c.port || 443)}</td><td><span class="badge ${cls}">${esc(hasExpiry ? c.expire_days : '-')}</span></td><td>${dt}</td><td><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></td></tr>`;
+  }).join('') || `<tr><td colspan="7" class="muted" style="text-align:center;padding:1rem;">无证书数据</td></tr>`;
 }
 function renderSSLCards(){
   const wrap = $('sslCards');
@@ -638,8 +671,17 @@ function renderSSLCards(){
     const hasExpiry = !c.error && !!c.expire_ts;
     const dt = hasExpiry ? new Date(c.expire_ts * 1000).toISOString().slice(0,10) : '-';
     const alertClass = cls === 'err' ? ' alert-critical' : cls === 'warn' ? ' alert-warning' : '';
-    return `<div class="card${alertClass}"><div class="card-header"><div class="card-title">${esc(c.name || '-')}</div><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></div><div class="kvlist"><div><span class="key">域名</span><span>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</span></div><div><span class="key">端口</span><span>${esc(c.port || 443)}</span></div><div><span class="key">剩余</span><span>${hasExpiry ? `${esc(c.expire_days)} 天` : '-'}</span></div><div><span class="key">到期</span><span>${dt}</span></div></div></div>`;
+    return `<div class="card${alertClass}"><div class="card-header"><div class="card-title">${esc(c.name || '-')}</div><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></div><div class="kvlist"><div><span class="key">域名</span><span>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</span><span class="cert-issuer-line"><span class="cert-issuer-label">签发机构</span> ${certIssuerHTML(c)}</span></div><div><span class="key">端口</span><span>${esc(c.port || 443)}</span></div><div><span class="key">剩余</span><span>${hasExpiry ? `${esc(c.expire_days)} 天` : '-'}</span></div><div><span class="key">到期</span><span>${dt}</span></div></div></div>`;
   }).join('') || '<div class="empty-state">无证书数据</div>';
+}
+
+function detailTrafficPeriod(s){
+  // Each direction retains its last measured period when a node stops reporting.
+  const periodDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '未提供';
+  const down = periodDate(s.traffic_period_in), up = periodDate(s.traffic_period_out);
+  const row = (label, value) => `<div class="kv"><span>${label}</span><span class="mono">${esc(value)}</span></div>`;
+  if(down === up) return row('最近账期起算日', down);
+  return row('下行最近账期起算日', down) + row('上行最近账期起算日', up);
 }
 
 function openDetail(key){
@@ -653,11 +695,12 @@ function refreshDetail(){
   const s = findServer(S.openDetailKey);
   if(!s){ closeDetail(); return; }
   const m = metrics(s);
+  const live = m.online ? s : {};
   const title = $('detailTitle');
   const spec = serverSpecLabel(s);
   const cpuModel = cpuModelLabel(s);
   const shortModel = shortCpuModel(cpuModel);
-  title.innerHTML = `${esc(s.name || '-')} 详情${s.os ? `<span class="os-chip${osClass(s.os)}">${esc(osLabel(s.os))}</span>` : ''}${spec ? `<span class="spec-chip" title="CPU 核心 / 总内存">${esc(spec)}</span>` : ''}${cpuModel ? `<span class="cpu-model-chip" title="${esc(cpuModel)}">${esc(shortModel)}</span>` : ''}`;
+  title.innerHTML = `${esc(s.name || '-')} 详情${s.os ? `<span class="os-chip${osClass(s.os)}">${esc(osLabel(s.os))}</span>` : ''}${spec ? `<span class="spec-chip" title="CPU 核心 / 总内存">${esc(spec)}</span>` : ''}${cpuModel ? `<span class="cpu-model-chip" title="${esc(cpuModel)}">${esc(shortModel)}</span>` : ''}${nodeStatusHTML(m)}`;
   const modalBox = document.querySelector('#detailModal .modal-box');
   if(modalBox){
     modalBox.classList.toggle('alert-critical', m.rowLevel === 'critical');
@@ -678,20 +721,21 @@ function refreshDetail(){
       <section class="detail-section"><h4>身份</h4>
         <div class="kv"><span>节点 / 位置</span><span class="mono">${esc(s.name || '-')} / ${esc(s.location || '-')}</span></div>
         <div class="kv"><span>虚拟化 / 主机</span><span class="mono">${esc(s.type || '-')} / ${esc(s.host || '-')}</span></div>
-        <div class="kv"><span>协议 / 在线</span><span class="detail-inline">${protoPill(s)}<span class="mono">${esc(s.uptime || '-')}</span></span></div>
+        <div class="kv"><span>协议 / 在线</span><span class="detail-inline">${protoPill(s)}<span class="mono">${esc(live.uptime || '—')}</span></span></div>
       </section>
       <section class="detail-section resource-section"><h4>资源</h4>
-        ${detailResourceHTML(s, m)}
+        ${detailResourceHTML(live, m)}
       </section>
       <section class="detail-section"><h4>网络</h4>
-        <div class="kv"><span>当前 ↓|↑</span><span class="mono">${humanMinKBFromB(s.network_rx)} | ${humanMinKBFromB(s.network_tx)}</span></div>
+        <div class="kv"><span>当前 ↓|↑</span><span class="mono">${networkRate(live)}</span></div>
         <div class="kv"><span>总流量 ↓|↑</span><span class="mono">${humanMinMBFromB(s.network_in)} | ${humanMinMBFromB(s.network_out)}</span></div>
-        <div class="kv"><span>本月 ↓|↑</span><span>${trafficCaps(s, true)}</span></div>
+        <div class="kv"><span>本月 ↓|↑</span><span>${trafficCaps(m, true)}</span></div>
+        ${detailTrafficPeriod(s)}
       </section>
       <section class="detail-section"><h4>连接</h4>
-        <div class="kv"><span>TCP / UDP</span><span class="mono">${num(s.tcp_count)} / ${num(s.udp_count)}</span></div>
-        <div class="kv"><span>进程 / 线程</span><span class="mono">${num(s.process_count)} / ${num(s.thread_count)}</span></div>
-        <div class="kv"><span>联通|电信|移动</span><span class="mono">${packetLossLine(s)}</span></div>
+        <div class="kv"><span>TCP / UDP</span><span class="mono">${hasReading(live.tcp_count) ? live.tcp_count : '—'} / ${hasReading(live.udp_count) ? live.udp_count : '—'}</span></div>
+        <div class="kv"><span>进程 / 线程</span><span class="mono">${hasReading(live.process_count) ? live.process_count : '—'} / ${hasReading(live.thread_count) ? live.thread_count : '—'}</span></div>
+        <div class="kv"><span>联通|电信|移动</span><span class="mono">${m.losses.map(percentLabel).join('|')}</span></div>
       </section>
     </div>
     <section class="detail-section chart-section"><div class="chart-head"><h4>负载趋势</h4>${chartLegend(loadSeries)}</div><canvas id="loadChart" class="detail-chart" height="130"></canvas></section>

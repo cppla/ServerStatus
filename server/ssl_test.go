@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"math/big"
 	"net"
@@ -100,7 +101,7 @@ func TestSSLFailureAndRecovery(t *testing.T) {
 				if _, hasError := entry["error"]; hasError || entry["expire_days"].(int) <= 0 {
 					t.Errorf("recovered snapshot: %#v", entry)
 				}
-			} else if state.LastError == "" || state.ExpireTS != 0 || state.Mismatch ||
+			} else if state.LastError == "" || state.ExpireTS != 0 || state.Mismatch || entry["issuer"] != nil || entry["issuer_cn"] != nil ||
 				entry["error"] == nil || entry["expire_ts"] != int64(0) || entry["expire_days"] != 0 || entry["mismatch"] != false {
 				t.Errorf("failed check retained a certificate result: state=%+v snapshot=%#v", state, entry)
 			}
@@ -233,35 +234,47 @@ func TestSSLDiscardInFlightResultAfterConfigChange(t *testing.T) {
 }
 
 func TestCertificateCheckAndSnapshot(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
-	defer server.Close()
-	parsed, err := url.Parse(server.URL)
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	port, _ := strconv.Atoi(parsed.Port())
-	config := SSLCertConfig{Name: "local", Domain: server.URL, Port: port, Interval: 1}
-	expireTS, _, err := checkCertificate(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if expireTS <= time.Now().Unix() {
-		t.Fatalf("unexpected expiration %d", expireTS)
-	}
-
-	doc := minimalTestConfig()
-	doc["sslcerts"] = []any{map[string]any{"name": config.Name, "domain": config.Domain, "port": config.Port, "interval": 1}}
+	var current atomic.Pointer[tls.Config]
+	_, doc := sslTestServer(t, func(*tls.ClientHelloInfo) (*tls.Config, error) { return current.Load(), nil })
 	app := newTestApp(t, doc)
-	app.runDueSSLChecks()
-	eventually(t, 2*time.Second, func() bool {
-		app.certMu.RLock()
-		defer app.certMu.RUnlock()
-		state := app.certs[certKey(config)]
-		return state != nil && !state.LastCheck.IsZero() && state.ExpireTS > 0
-	})
-	certs := app.SnapshotStats()["sslcerts"].([]any)
-	if certs[0].(map[string]any)["expire_ts"].(int64) <= time.Now().Unix() {
-		t.Fatalf("certificate snapshot: %#v", certs[0])
+	key := certKey(app.RuntimeSnapshot().SSLCerts[0])
+	now := time.Now()
+	leaf := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		Subject: pkix.Name{Organization: []string{"Site owner"}}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	for _, tc := range []struct {
+		org, cn            string
+		wantIssuer, wantCN any // Absent snapshot fields read as nil.
+		mismatch           bool
+	}{
+		{"Example CA", "Intermediate 1", "Example CA", "Intermediate 1", false},
+		{"", "CN-only CA", "CN-only CA", nil, false},
+		{"Example CA", "Example CA", "Example CA", nil, false},
+		{"", "", nil, nil, false},
+		{"Rotated CA", "Intermediate 2", "Rotated CA", "Intermediate 2", true},
+	} {
+		if tc.mismatch {
+			leaf.IPAddresses = nil
+		}
+		parent := &x509.Certificate{Subject: pkix.Name{CommonName: tc.cn}}
+		if tc.org != "" {
+			parent.Subject.Organization = []string{tc.org}
+		}
+		der, err := x509.CreateCertificate(rand.Reader, leaf, parent, pub, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.Store(&tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}})
+		app.executeSSLCheck(key, app.certs[key])
+		entry := app.SnapshotStats()["sslcerts"].([]any)[0].(map[string]any)
+		if entry["issuer"] != tc.wantIssuer || entry["issuer_cn"] != tc.wantCN || entry["mismatch"] != tc.mismatch || entry["expire_ts"] != leaf.NotAfter.Unix() {
+			t.Errorf("certificate issuer %v, snapshot: %#v", parent.Subject, entry)
+		}
 	}
 }
 

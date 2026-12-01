@@ -12,12 +12,18 @@ import (
 
 type CertState struct {
 	certAlarmTimes
+	certificateResult
 	Config    SSLCertConfig
-	ExpireTS  int64
-	Mismatch  bool
 	LastError string
 	LastCheck time.Time
 	Checking  bool
+}
+
+type certificateResult struct {
+	ExpireTS int64
+	Mismatch bool
+	Issuer   string
+	IssuerCN string
 }
 
 type certAlarmTimes struct {
@@ -108,7 +114,7 @@ func (a *App) runDueSSLChecks() {
 
 func (a *App) executeSSLCheck(key string, state *CertState) {
 	config := state.Config
-	expireTS, mismatch, err := checkCertificate(config)
+	result, err := checkCertificate(config)
 	now := time.Now()
 	type notification struct {
 		message string
@@ -122,21 +128,18 @@ func (a *App) executeSSLCheck(key string, state *CertState) {
 	}
 	state.Checking = false
 	state.LastCheck = now
+	state.certificateResult = result
 	if err != nil {
-		state.ExpireTS = 0
-		state.Mismatch = false
 		state.LastError = err.Error()
 		a.certMu.Unlock()
 		return
 	}
-	state.ExpireTS = expireTS
-	state.Mismatch = mismatch
 	state.LastError = ""
-	if config.Callback != "" && mismatch && (state.LastAlarmMismatch.IsZero() || now.Sub(state.LastAlarmMismatch) >= 24*time.Hour) {
+	if config.Callback != "" && result.Mismatch && (state.LastAlarmMismatch.IsZero() || now.Sub(state.LastAlarmMismatch) >= 24*time.Hour) {
 		state.LastAlarmMismatch = now
 		alerts = append(alerts, notification{message: fmt.Sprintf("【SSL证书域名不匹配】%s(%s) 证书域名与配置不一致", config.Name, config.Domain)})
 	}
-	days := certificateDaysLeft(expireTS, now)
+	days := certificateDaysLeft(result.ExpireTS, now)
 	if config.Callback != "" {
 		var lastAlarm *time.Time
 		switch {
@@ -149,7 +152,7 @@ func (a *App) executeSSLCheck(key string, state *CertState) {
 		}
 		if lastAlarm != nil && (lastAlarm.IsZero() || now.Sub(*lastAlarm) >= 20*time.Hour) {
 			*lastAlarm = now
-			expire := time.Unix(expireTS, 0).UTC().Format("2006-01-02 15:04:05")
+			expire := time.Unix(result.ExpireTS, 0).UTC().Format("2006-01-02 15:04:05")
 			message := fmt.Sprintf("【SSL证书提醒】%s(%s) 将在 %d 天内(%s UTC) 到期", config.Name, config.Domain, days, expire)
 			if days <= 0 {
 				message = fmt.Sprintf("【SSL证书提醒】%s(%s) 已于 %s UTC 到期", config.Name, config.Domain, expire)
@@ -171,10 +174,10 @@ func (a *App) executeSSLCheck(key string, state *CertState) {
 	}
 }
 
-func checkCertificate(config SSLCertConfig) (int64, bool, error) {
+func checkCertificate(config SSLCertConfig) (certificateResult, error) {
 	host, err := certificateHost(config.Domain)
 	if err != nil {
-		return 0, false, err
+		return certificateResult{}, err
 	}
 	address := net.JoinHostPort(host, strconv.Itoa(config.Port))
 	dialer := &net.Dialer{Timeout: 6 * time.Second}
@@ -184,16 +187,26 @@ func checkCertificate(config SSLCertConfig) (int64, bool, error) {
 		InsecureSkipVerify: true, // VerifyHostname below preserves the legacy chain-independent check.
 	})
 	if err != nil {
-		return 0, false, err
+		return certificateResult{}, err
 	}
 	defer connection.Close()
 	certificates := connection.ConnectionState().PeerCertificates
 	if len(certificates) == 0 {
-		return 0, false, fmt.Errorf("server returned no certificate")
+		return certificateResult{}, fmt.Errorf("server returned no certificate")
 	}
 	leaf := certificates[0]
-	mismatch := leaf.VerifyHostname(host) != nil
-	return leaf.NotAfter.Unix(), mismatch, nil
+	commonName := strings.TrimSpace(leaf.Issuer.CommonName)
+	issuer := commonName
+	for _, organization := range leaf.Issuer.Organization {
+		if org := strings.TrimSpace(organization); org != "" {
+			issuer = org
+			break
+		}
+	}
+	return certificateResult{
+		ExpireTS: leaf.NotAfter.Unix(), Mismatch: leaf.VerifyHostname(host) != nil,
+		Issuer: issuer, IssuerCN: commonName,
+	}, nil
 }
 
 func certificateHost(raw string) (string, error) {
@@ -239,6 +252,12 @@ func (a *App) sslSnapshot(configs []SSLCertConfig, now time.Time) []any {
 				entry["expire_days"] = certificateDaysLeft(state.ExpireTS, now)
 			}
 			entry["mismatch"] = state.Mismatch
+			if state.Issuer != "" {
+				entry["issuer"] = state.Issuer
+			}
+			if state.IssuerCN != "" && state.IssuerCN != state.Issuer {
+				entry["issuer_cn"] = state.IssuerCN
+			}
 			if state.LastError != "" {
 				entry["error"] = state.LastError
 			}

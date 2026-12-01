@@ -23,6 +23,31 @@ test('monthly totals include offline usage and support legacy snapshots', async 
   await expect(card('本月上行')).toHaveText('2.0MB');
 });
 
+test('node details show the reported traffic period for both directions across updates', async ({ page }) => {
+  const node = { name: 'billing', online4: true, traffic_period_in: '2026-11-17', traffic_period_out: '2026-11-17' };
+  await openWithStats(page, [node]);
+  await expect(page.locator('#overviewCards')).not.toContainText('2026-11-17');
+  await expect(page.locator('#serversBody')).not.toContainText('2026-11-17');
+  await page.locator('#serversBody .row-server').click();
+  const period = label => page.locator('#detailContent .kv').filter({ has: page.getByText(label, { exact: true }) }).locator('.mono');
+  await expect(period('最近账期起算日')).toHaveText('2026-11-17');
+
+  node.traffic_period_in = '2026-12-17';
+  await page.evaluate(() => fetchData());
+  await expect(period('下行最近账期起算日')).toHaveText('2026-12-17');
+  await expect(period('上行最近账期起算日')).toHaveText('2026-11-17');
+
+  node.online4 = false;
+  delete node.traffic_period_in;
+  await page.evaluate(() => fetchData());
+  await expect(period('下行最近账期起算日')).toHaveText('未提供');
+  await expect(period('上行最近账期起算日')).toHaveText('2026-11-17');
+
+  delete node.traffic_period_out;
+  await page.evaluate(() => fetchData());
+  await expect(period('最近账期起算日')).toHaveText('未提供');
+});
+
 for (const compact of [false, true]) {
   test(`service probes distinguish a failed, pending and submillisecond connection (${compact ? 'cards' : 'table'})`, async ({ page }) => {
     await page.setViewportSize({ width: compact ? 390 : 1280, height: 800 });
@@ -75,7 +100,8 @@ test('loss of a probe leaves a gap for both current and legacy agents', async ({
 });
 
 test('capacity uses decimal GB and identifies partially visible disks', async ({ page }) => {
-  const server = { name: 'capacity', online4: true, memory_total: 8388608, hdd_total: 10240, hdd_incomplete: true };
+  const server = { name: 'capacity', online4: true, memory_total: 8388608, memory_used: 0,
+    hdd_total: 10240, hdd_used: 0, hdd_incomplete: true };
   await openWithStats(page, [server]);
   const gauge = page.locator('#serversBody [data-type=hdd]');
   await expect(gauge).toContainText('部分');
@@ -88,6 +114,50 @@ test('capacity uses decimal GB and identifies partially visible disks', async ({
   await expect(gauge).not.toContainText('部分');
   await expect(page.locator('#detailContent [data-kind=hdd]')).not.toContainText('仅含已采集磁盘');
 });
+
+for (const width of [1280, 390]) {
+  test(`node status distinguishes offline, warnings and severe alerts at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 840 });
+    const offline = {
+      name: 'offline-node', online4: false, online6: false, month_network_in: 5_000_000,
+      month_network_out: 2_000_000, network_in: 9_000_000, network_out: 7_000_000
+    };
+    const healthy = { name: 'zero-readings', online4: true, ping_10010: 0, load_1: 0, cpu: 0,
+      ping_189: 0, missing_metrics: ['ping_189'] };
+    const warning = { name: 'disk-warning', online6: true, hdd_used: 88, hdd_total: 100 };
+    const critical = { name: 'loss-alert', online4: true, ping_189: 52 };
+    const otherNodes = Array.from({ length: 7 }, (_, i) => ({ name: `other-${i}`, online4: true }));
+    await openWithStats(page, [offline, healthy, warning, critical, ...otherNodes]);
+
+    const nodes = page.locator(width === 390 ? '#serversCards .card' : '#serversBody .row-server');
+    const row = name => nodes.filter({ hasText: name });
+    await expect(row('offline-node')).toContainText('离线');
+    await expect(row('offline-node')).toContainText('5.0MB');
+    await expect(row('offline-node')).toContainText('9.0MB');
+    await expect(row('offline-node')).not.toContainText('0%');
+    await expect(row('offline-node')).not.toContainText('0.0KB');
+    await expect(row('offline-node')).toContainText('—');
+
+    await expect(row('zero-readings')).toContainText('0.00');
+    await expect(row('zero-readings').locator('.bucket label')).toHaveText(['0%', '—', '—']);
+    await expect(row('zero-readings')).not.toContainText('在线告警');
+    await expect(row('disk-warning')).toContainText('在线告警');
+    await expect(row('disk-warning')).toContainText(/硬盘\s*88%|磁盘\s*88%/);
+    await expect(row('loss-alert')).toContainText('在线严重');
+    await expect(row('loss-alert')).toContainText(/电信丢包\s*52%/);
+
+    await page.getByRole('button', { name: '异常', exact: true }).click();
+    await expect(nodes).toHaveCount(2);
+    await page.getByRole('button', { name: '离线', exact: true }).click();
+    await expect(nodes).toHaveCount(1);
+    await expect(nodes).toContainText('offline-node');
+    await page.getByRole('button', { name: '全部', exact: true }).click();
+    Object.assign(critical, { online4: false });
+    await page.evaluate(() => fetchData());
+    await expect(row('loss-alert')).toContainText('离线');
+    await expect(row('loss-alert')).not.toContainText('52%');
+  });
+}
 
 test('monitor results preserve delimiters and still accept legacy readings', async ({ page }) => {
   await openWithStats(page, [

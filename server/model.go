@@ -66,6 +66,7 @@ type RuntimeConfig struct {
 }
 
 type AgentStats struct {
+	missingMetrics []string
 	Uptime         int64       `json:"uptime"`
 	Load1          float64     `json:"load_1"`
 	Load5          float64     `json:"load_5"`
