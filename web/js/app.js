@@ -345,15 +345,8 @@ function renderServersView(){
 }
 
 function renderMonitorsView(){
-  const compact = isCompactLayout();
-  S.layoutCompact = compact;
-  if(compact){
-    clearHTML('monitorsBody');
-    renderMonitorsCards();
-  }else{
-    clearHTML('monitorsCards');
-    renderMonitors();
-  }
+  S.layoutCompact = isCompactLayout();
+  window.serviceMapPage.update(S.servers);
 }
 
 function renderSSLView(){
@@ -648,25 +641,6 @@ function monitorResult(value){
   if(!Number.isFinite(ms)) return null;
   // Legacy zero can mean either a failed connection or a submillisecond one.
   return ms > 0 ? { ms, label: ms + 'ms' } : { ms: null, label: '状态未知' };
-}
-function signalBars(ms){
-  const levels = [20, 50, 100, 160];
-  let on = typeof ms === 'number' ? (ms <= levels[0] ? 5 : ms <= levels[1] ? 4 : ms <= levels[2] ? 3 : ms <= levels[3] ? 2 : 1) : 0;
-  return `<span class="sig">${[0,1,2,3,4].map(i => `<i class="b ${i < on ? 'on' : 'off'}"></i>`).join('')}</span>`;
-}
-function monitorItems(s){
-  return monitorReadings(s).map(([name, value]) => {
-    const result = monitorResult(value);
-    if(!result) return '';
-    return `<span class="mon-item"><span class="name">${esc(name)}</span>${signalBars(result.ms)}<span class="ms">${esc(result.label)}</span></span>`;
-  }).join('') || '-';
-}
-function renderMonitors(){
-  $('monitorsBody').innerHTML = S.servers.map(s => `<tr><td>${protoPill(s)}</td><td>${esc(s.name || '-')}</td><td>${esc(s.location || '-')}</td><td><div class="mon-items">${monitorItems(s)}</div></td></tr>`).join('') || `<tr><td colspan="4" class="muted" style="text-align:center;padding:1rem;">无数据</td></tr>`;
-}
-function renderMonitorsCards(){
-  const wrap = $('monitorsCards');
-  wrap.innerHTML = S.servers.map(s => `<div class="card"><div class="card-header"><div class="card-title">${esc(s.name || '-')} <span class="tag">${esc(s.location || '-')}</span></div>${protoPill(s)}</div><div class="kvlist"><div><span class="key">监测内容</span><span class="mon-items">${monitorItems(s)}</span></div></div></div>`).join('') || '<div class="empty-state">无数据</div>';
 }
 function sslStatus(c){
   if(c.error) return { cls: 'err', status: '检测失败' };

@@ -157,10 +157,9 @@ body.light .load-core-bubble{background:color-mix(in srgb,var(--accent) 8%,#fff)
 	.modal-content{max-height:65vh;overflow:auto;}
 }
 
-/* 三个数据表使用自动宽度，按关键列单独约束 */
-#serversTable,#monitorsTable,#sslTable{min-width:0;}
+/* 主机和证书表按关键列单独约束宽度 */
+#serversTable,#sslTable{min-width:0;}
 #serversTable thead th,#serversTable tbody td,
-#monitorsTable thead th,#monitorsTable tbody td,
 #sslTable thead th,#sslTable tbody td{
 	width:auto!important;min-width:0!important;max-width:none!important;
 	padding:.55rem .7rem;
@@ -246,24 +245,6 @@ body.light .cards .card-spec-chip{background:color-mix(in srgb,var(--accent) 8%,
 .cards .kvlist div{display:flex;flex-direction:column;}
 .cards .kvlist span.key{opacity:.6;}
 .cards .buckets{margin-top:.25rem;}
-
-/* 简易信号格，用于服务连通性延迟展示 */
-.sig{display:inline-flex;gap:2px;vertical-align:baseline;margin:0 4px 0 6px;align-items:flex-end;line-height:1}
-.sig .b{width:3px;background:color-mix(in srgb,var(--text-dim) 35%,transparent);border-radius:2px;display:inline-block}
-.sig .b:nth-child(1){height:7px}
-.sig .b:nth-child(2){height:9px}
-.sig .b:nth-child(3){height:11px}
-.sig .b:nth-child(4){height:13px}
-.sig .b:nth-child(5){height:15px}
-.sig .b.on{background:var(--ok)}
-.sig .b.off{opacity:.35}
-
-/* 服务监测项：不同组竖排，同一组横排；不考虑自动换行 */
-.mon-items{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
-.mon-item{display:inline-flex;align-items:center;white-space:nowrap;line-height:1}
-.mon-item .name{margin-right:6px}
-.mon-item .ms{margin-left:6px;font-variant-numeric:tabular-nums}
-.mon-item .sig{margin:0 6px;transform:translateY(-1px)}
 
 /* 新 Logo 样式 */
 .brand{display:flex;align-items:center;gap:.55rem;font-weight:600;letter-spacing:.5px;font-size:16px;position:relative}
@@ -394,8 +375,8 @@ th[data-sort].sorted-desc:after{border-top-color:var(--accent);opacity:1}
 }
 @media (max-width:700px){
 	.ops-overview{display:none}
-	#panel-servers .table-wrap,#panel-monitors .table-wrap,#panel-ssl .table-wrap{display:none}
-	#serversCards,#monitorsCards,#sslCards{display:grid!important;grid-template-columns:1fr;gap:.75rem;margin-top:.5rem}
+	#panel-servers .table-wrap,#panel-ssl .table-wrap{display:none}
+	#serversCards,#sslCards{display:grid!important;grid-template-columns:1fr;gap:.75rem;margin-top:.5rem}
 }
 @media (max-width:640px){
 	.ops-toolbar{align-items:stretch}

@@ -1,0 +1,44 @@
+.sml-scroll { min-width: 0; max-width:100%; overflow-x: auto; overscroll-behavior-x: contain; }
+.sml-table { width:100%; border-collapse:collapse; color:var(--text); font-variant-numeric:tabular-nums; }
+.sml-table th, .sml-table td { box-sizing:border-box; }
+.sml-table thead th { padding:0; border-block:1px solid var(--border); background:var(--surface-soft); }
+.sml-name-head { min-width:150px; width:40%; }.sml-region-head { min-width:100px; width:22%; }
+.sml-wide .sml-name-head { width:20%; }.sml-wide .sml-region-head { width:12%; }
+.sml-wide .sml-reading-head { min-width:96px; }
+.sml-reading-head .sml-col-label { flex:none; }
+.sml-table tbody .sml-name, .sml-table tbody .sml-region { max-width:0; }
+.sml-sort-button {
+  display:flex; width:100%; min-height:37px; align-items:center; justify-content:flex-start; gap:5px;
+  padding:5px 16px; border:0; border-radius:0; background:transparent; color:var(--text-dim);
+  font:550 12px/1.35 var(--font,system-ui); text-align:left; cursor:pointer;
+}
+.sml-reading-head .sml-sort-button { justify-content:flex-end; }
+.sml-col-label { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.sml-sort-arrow { flex:none; font:500 12px/1 system-ui; color:var(--text-dim); }
+.sml-table th[aria-sort] .sml-sort-button { color:var(--text); font-weight:650; }
+.sml-table th[aria-sort] .sml-sort-arrow { color:var(--accent); font-weight:700; }
+.sml-sort-button:hover { background:color-mix(in srgb,var(--text) 4%, transparent); }
+#panel-monitors .sml-sort-button:focus-visible, .sml-sort-button:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
+.sml-table tbody th, .sml-table tbody td {
+  height:37px; padding:5px 16px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; vertical-align:middle;
+  border-bottom:1px solid color-mix(in srgb,var(--border) 76%,transparent); font-size:13px; line-height:1.4;
+}
+.sml-table tbody tr:last-child > * { border-bottom:none; }
+.sml-name { text-align:left; font-weight:580; }
+.sml-host { display:block; white-space:normal; overflow-wrap:anywhere; font-size:11px; font-weight:400; color:var(--text-dim); }
+.sml-region { color:var(--text-dim); text-align:left; }
+.sml-value { text-align:right; }
+.sml-number { font-weight:550; }
+.sml-unit { font-size:10px; font-weight:400; color:var(--text-dim); }
+.sml-table .sml-no-value { color:var(--text-dim); font-size:12px; }
+.sml-measure { display:inline-block; border-radius:4px; padding:2px 5px; margin-inline-end:-5px; }
+.sml-hit .sml-measure { color:var(--text); background:color-mix(in srgb,var(--lat-color) 10%,var(--bg-alt)); }
+.sml-table .sml-empty { height:58px; text-align:center; color:var(--text-dim); }
+@media (max-width:700px) {
+  .sml-name-head { min-width:92px; width:36%; }.sml-region-head { min-width:68px; width:23%; }
+  .sml-sort-button { min-height:38px; gap:3px; padding:5px 7px; font-size:11px; }
+  .sml-table tbody th, .sml-table tbody td { padding:5px 7px; height:34px; font-size:12px; }
+  .sml-table tbody .sml-name { white-space:normal; overflow-wrap:anywhere; overflow:visible; text-overflow:clip; }
+  .sml-unit,.sml-table .sml-no-value { font-size:10px; }
+  .sml-wide .sml-reading-head { min-width:74px; }
+}

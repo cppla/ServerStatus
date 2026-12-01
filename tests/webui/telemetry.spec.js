@@ -48,16 +48,37 @@ test('node details show the reported traffic period for both directions across u
   await expect(period('最近账期起算日')).toHaveText('未提供');
 });
 
-for (const compact of [false, true]) {
-  test(`service probes distinguish a failed, pending and submillisecond connection (${compact ? 'cards' : 'table'})`, async ({ page }) => {
-    await page.setViewportSize({ width: compact ? 390 : 1280, height: 800 });
-    await openWithStats(page, [{ name: 'test', online4: true, custom: 'first=pending;down=failed;local=0ms;old=0;normal=35' }]);
-    await page.locator('#navTabs button[data-tab="monitors"]').click();
-    const items = page.locator(compact ? '#monitorsCards .mon-item' : '#monitorsBody .mon-item');
-    await expect(items.locator('.ms')).toHaveText(['待探测', '连接失败', '<1ms', '状态未知', '35ms']);
-    for (const [index, count] of [0, 0, 5, 0, 4].entries()) {
-      await expect(items.nth(index).locator('.b.on')).toHaveCount(count);
-    }
+function serviceValues(page, name) {
+  const table = page.locator('#smList');
+  return table.getByRole('row').filter({ has: page.getByRole('rowheader', { name, exact: true }) }).locator('.sml-value');
+}
+
+for (const width of [1280, 390]) {
+  test(`all service nodes expose pending, failed, submillisecond and offline readings at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await openWithStats(page, [
+      { name: 'unmatched', location: 'SG', online4: true, custom: 'first=pending;down=failed;local=0ms;old=0' },
+      { name: 'matching', location: 'US', online4: true, custom: 'normal=35' },
+      { name: 'offline', location: 'SG', online4: false, custom: 'normal=35' }
+    ]);
+    await page.getByRole('button', { name: '服务', exact: true }).click();
+    await expect(page.locator('#smHitStats')).toHaveText('命中 1 个节点 · 1 个地区');
+    const marker = page.locator('.smgeo-marker[data-region="SG"]');
+    await expect(marker).toHaveAttribute('data-hits', '0');
+    if (width === 390) await page.getByRole('button', { name: '列表', exact: true }).click();
+    const names = page.locator('#smList tbody th');
+    await expect(names).toHaveText(['matching']);
+    await page.getByRole('button', { name: '全部节点', exact: true }).click();
+    await expect(names).toHaveText(['matching', 'offline', 'unmatched']);
+    await expect(serviceValues(page, 'unmatched')).toHaveText(['待探测', '连接失败', '<1 ms', '状态未知', '未上报']);
+    await expect(serviceValues(page, 'offline')).toHaveText(Array(5).fill('离线'));
+    await expect(serviceValues(page, 'matching').last()).toHaveText('35 ms');
+    await expect(page.locator('#smList .sml-hit')).toHaveText(['35 ms']);
+    await expect(marker).toHaveAttribute('data-hits', '0');
+    await expect(page.locator('#smHitStats')).toHaveText('命中 1 个节点 · 1 个地区');
+
+    await page.getByRole('button', { name: '仅看命中', exact: true }).click();
+    await expect(names).toHaveText(['matching']);
   });
 }
 
@@ -269,12 +290,154 @@ for (const width of [1280, 390]) {
   });
 }
 
+test('service nodes with the same name and region use public host labels across updates', async ({ page }) => {
+  const server = (name, location, host) => ({ name, location, host, online4: true, custom: 'probe=39' });
+  const servers = [server('同名', 'CN', 's2'), server('同名', '🇨🇳', 'wlcb3'), server('同名', 'US', 'unique'),
+    server('共享', 'SG', 'shared'), server('共享', 'SG', 'shared'), server('共享', 'SG', '')];
+  await openWithStats(page, servers);
+  await page.getByRole('button', { name: '服务', exact: true }).click();
+  const names = page.locator('#smList tbody .sml-name');
+  await expect(names.locator('.sml-host')).toHaveCount(5);
+  await expect(names.locator('.sml-host')).toHaveText(['shared · 配置 #4', 'shared · 配置 #5', '配置 #6', 's2', 'wlcb3']);
+  await expect(names.filter({ hasText: 'unique' })).toHaveCount(0);
+  const marker = page.locator('.smgeo-marker[data-region="CN"]');
+  await marker.locator('.smgeo-dot').hover();
+  await expect(page.locator('.smgeo-tooltip-names')).toHaveText('同名（s2）、同名（wlcb3）');
+  servers[1].host = 'wlcb4';
+  await page.evaluate(() => fetchData());
+  await expect(names.locator('.sml-host').last()).toHaveText('wlcb4');
+  await expect(page.locator('.smgeo-tooltip-names')).toHaveText('同名（s2）、同名（wlcb4）');
+  servers[1].custom = 'probe=241';
+  await page.evaluate(() => fetchData());
+  await expect(names.locator('.sml-host').last()).toHaveText('s2');
+});
+
+for (const [width, count] of [[320, 3], [390, 2], [1280, 20]]) {
+  test(`service list keeps ${count} target columns readable inside its scroller at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height:800 });
+    const targets = Array.from({length:count}, (_, i) => i === count - 1 ? '跨区域服务健康探测生产终点' : '目标' + (i + 1));
+    await openWithStats(page, [{ name:'样例节点', location:'SG', online4:true,
+      monitor_results:targets.map((target, i) => [target, i === 0 ? '39' : '1234']) }]);
+    await page.getByRole('button', { name:'服务', exact:true }).click();
+    if (width < 700) await page.getByRole('button', { name:'列表', exact:true }).click();
+    const scroller = page.locator('#smList .sml-scroll');
+    await expect(scroller.locator('.sml-number')).toHaveCount(count);
+    const boxes = await scroller.evaluate(el => {
+      const clipped = [...el.querySelectorAll('.sml-reading-head .sml-col-label, .sml-value .sml-measure')].filter(item => {
+        const text = document.createRange();
+        text.selectNodeContents(item);
+        const contents = text.getBoundingClientRect(), cell = item.closest('th,td').getBoundingClientRect();
+        return contents.left < cell.left - 1 || contents.right > cell.right + 1 || item.scrollWidth > item.clientWidth + 1;
+      });
+      el.scrollLeft = el.scrollWidth;
+      const last = el.querySelector('.sml-value:last-child').getBoundingClientRect(), boundary = el.getBoundingClientRect();
+      return { clipped:clipped.map(item => item.textContent), scroll:el.scrollLeft,
+        lastVisible:last.right <= boundary.right + 1 && last.left >= boundary.left - 1,
+        pageWidth:document.documentElement.scrollWidth };
+    });
+    expect(boxes.clipped).toEqual([]);
+    expect(boxes.scroll).toBeGreaterThan(0);
+    expect(boxes.lastVisible).toBe(true);
+    expect(boxes.pageWidth).toBeLessThanOrEqual(width);
+  });
+}
+
 test('monitor results preserve delimiters and still accept legacy readings', async ({ page }) => {
   await openWithStats(page, [
     { name: 'old', online4: true, custom: 'payments;asia=0ms;backup=32' },
     { name: 'new', online4: true, custom: 'a=12;b=3', monitor_results: [['a=12;b', '3']] }
   ]);
   await page.locator('#navTabs button[data-tab="monitors"]').click();
-  await expect(page.locator('#monitorsBody .mon-item .name')).toHaveText(['payments;asia', 'backup', 'a=12;b']);
-  await expect(page.locator('#monitorsBody .mon-item .ms')).toHaveText(['<1ms', '32ms', '3ms']);
+  await page.getByRole('button', { name: '全部节点', exact: true }).click();
+  await expect(page.locator('#smList .sml-col-label')).toHaveText(['节点', '地区', 'payments;asia', 'backup', 'a=12;b']);
+  await expect(serviceValues(page, 'old')).toHaveText(['<1 ms', '32 ms', '未上报']);
+  await expect(serviceValues(page, 'new')).toHaveText(['未上报', '未上报', '3 ms']);
+});
+
+test('reported service targets drive columns, pooled region medians and latency colors', async ({ page }) => {
+  const servers = [
+    { name: 'A', location: 'SG', online4: true, custom: '电信=10;联通=11;移动=50' },
+    { name: 'B', location: 'SG', online6: true, custom: '电信=51;联通=100;移动=101' },
+    { name: 'C', location: 'US', online4: true, custom: '电信=200;联通=201' }
+  ];
+  await openWithStats(page, servers);
+  await page.getByRole('button', { name: '服务', exact: true }).click();
+  await expect(page.locator('#smList .sml-col-label')).toHaveText(['节点', '地区', '电信', '联通', '移动']);
+  await expect(page.locator('#smRegionHead span')).toHaveText(['地区', '命中', '电信', '联通', '移动']);
+  await expect(page.getByRole('slider', { name: '延迟下限' })).toHaveValue('20');
+  await expect(page.getByRole('slider', { name: '延迟上限' })).toHaveValue('80');
+  await expect(page.locator('#smHitStats')).toHaveText('命中 2 个节点 · 1 个地区');
+  await expect(page.locator('#smRegions [data-region="SG"] .sm-reading')).toHaveText(['51', '—', '50']);
+  await expect(page.locator('#smList .sml-hit')).toHaveText(['50 ms', '51 ms']);
+  const sg = page.locator('.smgeo-marker[data-region="SG"]');
+  const us = page.locator('.smgeo-marker[data-region="US"]');
+  await expect(sg).toHaveAttribute('data-color-ms', '50.5');
+  await expect(sg).toHaveAttribute('data-band', 'lime');
+  await expect(us).toHaveAttribute('data-band', 'none');
+
+  await page.getByRole('slider', { name: '延迟下限' }).press('Home');
+  await expect(page.locator('#smList .sml-hit')).toHaveText(['10 ms', '11 ms', '50 ms', '51 ms']);
+  await expect(sg).toHaveAttribute('data-color-ms', '30.5');
+  await expect(sg).toHaveAttribute('data-band', 'green');
+
+  await page.getByRole('button', { name: '重置', exact: true }).click();
+  await expect(page.locator('#smHitStats')).toHaveText('命中 3 个节点 · 2 个地区');
+  await expect(page.locator('#smRegions [data-region="SG"] .sm-reading')).toHaveText(['30.5', '55.5', '75.5']);
+  await expect(us).toHaveAttribute('data-color-ms', '200.5');
+  await expect(us).toHaveAttribute('data-band', 'ochre');
+  const bands = ['deep-green', 'green', 'green', 'lime', 'lime', 'amber', 'amber', 'ochre'];
+  await expect(page.locator('#smList .sml-hit')).toHaveText(['10 ms', '11 ms', '50 ms', '51 ms', '100 ms', '101 ms', '200 ms', '201 ms']);
+  expect(await page.locator('#smList .sml-hit').evaluateAll(cells => cells.map(cell => cell.dataset.latencyBand))).toEqual(bands);
+  await expect(serviceValues(page, 'C').last()).toHaveText('未上报');
+
+  servers[0].custom = '电信=10;联通=11';
+  servers[1].custom = '电信=51;联通=100';
+  await page.evaluate(() => fetchData());
+  await expect(page.locator('#smList .sml-col-label')).toHaveText(['节点', '地区', '电信', '联通']);
+  await expect(page.locator('#smRegionHead span')).toHaveText(['地区', '命中', '电信', '联通']);
+});
+
+test('an open map cluster follows new snapshots and returns focus when its regions disappear or stop matching', async ({ page }) => {
+  await page.setViewportSize({ width:390, height:810 });
+  const server = location => ({ name:location, location, online4:true, custom:'probe=40' });
+  const servers = ['BE', 'DE', 'US'].map(server);
+  await openWithStats(page, servers);
+  await page.getByRole('button', { name:'服务', exact:true }).click();
+  const cluster = page.locator('#smGeo .smgeo-cluster');
+  const dialog = page.getByRole('dialog', { name:'选择相邻地区' });
+  const update = () => page.evaluate(() => fetchData());
+  await cluster.press('Enter');
+  await expect(dialog.locator('[data-region]')).toHaveCount(2);
+  await dialog.locator('[data-region="DE"]').focus();
+
+  servers.push(server('NL'));
+  await update();
+  await expect(dialog.locator('[data-region="NL"]')).toBeEnabled();
+  await expect(dialog.locator('[data-region="DE"]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(cluster).toBeFocused();
+  await cluster.press('Space');
+
+  servers.splice(0, servers.length, server('US'));
+  await update();
+  const us = page.locator('#smGeo .smgeo-marker[data-region="US"]');
+  await expect(dialog).toBeHidden();
+  await expect(us).toBeFocused();
+
+  servers.push(server('BE'), server('DE'));
+  await update();
+  await cluster.press('Enter');
+  await dialog.locator('[data-region="DE"]').focus();
+  servers[2].custom = 'probe=200';
+  await update();
+  await expect(dialog.locator('[data-region="BE"]')).toBeFocused();
+  servers[1].custom = 'probe=200';
+  await update();
+  await expect(dialog).toBeHidden();
+  await expect(us).toBeFocused();
+  await expect(cluster).toHaveAttribute('aria-disabled','true');
+  await expect(cluster).toHaveAttribute('tabindex','-1');
+  await cluster.dispatchEvent('click');
+  await cluster.dispatchEvent('keydown', {key:'Enter'});
+  await expect(dialog).toBeHidden();
 });

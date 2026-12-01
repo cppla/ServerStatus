@@ -6,7 +6,11 @@
     <meta name="description" content="云监控,ServerStatus中文版,ServerStatus,ServerStatus cppla" />
     <title>云监控</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-    <link rel="stylesheet" href="css/app.css?v=20261201-9" />
+    <link rel="stylesheet" href="css/app.css?v=20261201-12" />
+    <link rel="stylesheet" href="css/service-map.css?v=20261201-12" />
+    <link rel="stylesheet" href="css/service-geo.css?v=20261201-12" />
+    <link rel="stylesheet" href="css/service-list.css?v=20261201-12" />
+    <link rel="stylesheet" href="css/service-range.css?v=20261201-12" />
 </head>
 <body>
     <header class="topbar">
@@ -105,22 +109,44 @@
             <div id="serversCards" class="cards" style="display:none;"></div>
         </section>
 
-        <section id="panel-monitors" class="panel" aria-labelledby="服务">
-            <div class="table-wrap">
-                <table class="data" id="monitorsTable">
-                    <thead>
-                    <tr>
-                        <th>协议</th>
-                        <th>监测节点</th>
-                        <th>监测位置</th>
-                        <th>监测内容</th>
-                    </tr>
-                    </thead>
-                    <tbody id="monitorsBody"></tbody>
-                </table>
+        <section id="panel-monitors" class="panel" aria-label="服务监测" data-view="map">
+            <header class="sm-header">
+                <div class="sm-heading-group"><h1>服务监测</h1><p id="smMeta"></p></div>
+                <div id="smView" class="sm-view" role="group" aria-label="显示视图">
+                    <button type="button" data-view="list" aria-pressed="false">列表</button>
+                    <button type="button" data-view="map" aria-pressed="true">地图</button>
+                </div>
+            </header>
+            <section id="smRange" class="sm-surface" aria-label="按服务延迟筛选"></section>
+            <div id="smMapCard" class="sm-overview">
+                <section class="sm-surface sm-map-pane" aria-labelledby="smMapTitle">
+                    <header class="sm-section-head"><h2 id="smMapTitle">节点分布</h2><span id="smHitStats"></span></header>
+                    <div id="smGeo"></div>
+                    <div class="sm-legend">
+                        <span class="sm-legend-label" id="smLegendLabel" title="当前范围内，该地区所有命中服务读数的中位数">地区中位延迟 · ms</span>
+                        <div id="smLatencyLegend" role="group" aria-labelledby="smLegendLabel"></div>
+                    </div>
+                </section>
+                <section class="sm-surface sm-regions-pane" aria-labelledby="smRegionTitle">
+                    <header class="sm-section-head"><h2 id="smRegionTitle">地区延迟</h2><span class="sm-units" title="每项服务只计算落在所选区间内的有效读数">区间内中位数 · ms</span></header>
+                    <div class="sm-regions-scroll">
+                        <div id="smRegionTable">
+                            <div id="smRegionHead" class="sm-region-grid sm-region-head" aria-hidden="true"></div>
+                            <div id="smRegions" role="group" aria-label="按地区查看节点"></div>
+                        </div>
+                    </div>
+                </section>
             </div>
-            <!-- 移动端卡片布局 (服务) -->
-            <div id="monitorsCards" class="cards" style="display:none;"></div>
+            <section id="smListCard" class="sm-surface sm-list-card" aria-labelledby="smListTitle">
+                <header class="sm-section-head">
+                    <h2 id="smListTitle" tabindex="-1">节点明细</h2>
+                    <div class="sm-list-actions">
+                        <button id="smClear" type="button" hidden></button>
+                        <button id="smListScope" type="button" aria-controls="smList">全部节点</button>
+                    </div>
+                </header>
+                <div id="smList"></div>
+            </section>
         </section>
 
         <section id="panel-ssl" class="panel" aria-labelledby="证书">
@@ -217,6 +243,10 @@
         <a href="https://github.com/cppla/ServerStatus" target="_blank" rel="noopener">ServerStatus中文版</a>
     </footer>
 
-    <script src="js/app.js?v=20261201-11" defer></script>
+    <script src="js/service-geo.js?v=20261201-12" defer></script>
+    <script src="js/service-list.js?v=20261201-12" defer></script>
+    <script src="js/service-range.js?v=20261201-12" defer></script>
+    <script src="js/service-map.js?v=20261201-12" defer></script>
+    <script src="js/app.js?v=20261201-12" defer></script>
 </body>
 </html>
