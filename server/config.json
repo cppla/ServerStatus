@@ -40,16 +40,22 @@
 	],
 	"monitors": [
 		{
-			"name": "抖音",
-			"host": "https://www.douyin.com",
+			"name": "北京联通",
+			"host": "bj-cu-v4.ip.zstaticcdn.com:80",
 			"interval": 600,
-			"type": "https"
+			"type": "tcp"
 		},
 		{
-			"name": "百度",
-			"host": "https://www.baidu.com",
+			"name": "北京移动",
+			"host": "bj-cm-v4.ip.zstaticcdn.com:80",
 			"interval": 600,
-			"type": "https"
+			"type": "tcp"
+		},
+		{
+			"name": "北京电信",
+			"host": "bj-ct-v4.ip.zstaticcdn.com:80",
+			"interval": 600,
+			"type": "tcp"
 		}
 	],
 	"sslcerts": [
