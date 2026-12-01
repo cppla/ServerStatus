@@ -202,13 +202,13 @@ function metrics(s){
   const reasons = { warning: [], critical: [] };
   function check(kind, label, value){
     const level = alertLevel(kind, value);
-    if(level) reasons[level].push(label + ' ' + percentLabel(value));
+    if(level) reasons[level].push(label + percentLabel(value));
   }
   if(online){
     check('cpu', 'CPU', s.cpu);
     check('mem', '内存', memPct);
     check('hdd', '磁盘', hddPct);
-    if(blocked) reasons.critical.push('三网丢包 100%');
+    if(blocked) reasons.critical.push('三网丢包100%');
     else losses.forEach((v, i) => check('loss', LOSS_LABELS[i], v));
   }
   const rowLevel = reasons.critical.length ? 'critical' : reasons.warning.length ? 'warning' : '';
@@ -443,9 +443,11 @@ function nodeIdentityHTML(s, m){
 function detailNodeStatusHTML(m){
   const state = m.online ? m.rowLevel : 'offline';
   if(!state) return '';
-  const label = NODE_STATUS_LABELS[state];
-  const reason = m.reasons.length ? `<span class="node-alert-reason">${esc(m.reasons.join('、'))}</span>` : '';
-  return `<span class="node-alert"><span class="node-status" data-state="${state}">${nodeStatusIcon(state, true)}${label}</span>${reason}</span>`;
+  const reasons = m.online ? m.reasons : [NODE_STATUS_LABELS.offline];
+  const badges = reasons.map(reason =>
+    `<span class="node-status" data-state="${state}">${nodeStatusIcon(state, true)}${esc(reason)}</span>`
+  ).join('');
+  return m.online ? `<span class="node-alert" role="group" aria-label="${NODE_STATUS_LABELS[state]}">${badges}</span>` : badges;
 }
 const VIRT_PALETTE = ['#06b6d4','#8b5cf6','#10b981','#f59e0b','#3b82f6','#14b8a6','#6366f1','#a855f7','#22c55e','#eab308'];
 function stableHash(value){

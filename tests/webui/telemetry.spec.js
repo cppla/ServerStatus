@@ -124,7 +124,7 @@ for (const width of [1280, 390]) {
     };
     const healthy = { name: 'zero-readings', online4: true, ping_10010: 0, load_1: 0, cpu: 0,
       ping_189: 0, missing_metrics: ['ping_189'] };
-    const warning = { name: '🐢🇸🇬2️⃣', online6: true, hdd_used: 88, hdd_total: 100, ping_189: 37 };
+    const warning = { name: '🐢🇸🇬2️⃣', online6: true, hdd_used: 88, hdd_total: 100, ping_189: 34 };
     const critical = { name: 'loss-alert', online4: true, ping_189: 52 };
     const otherNodes = Array.from({ length: 7 }, (_, i) => ({ name: `other-${i}`, online4: true }));
     await openWithStats(page, [offline, healthy, warning, critical, ...otherNodes]);
@@ -147,7 +147,10 @@ for (const width of [1280, 390]) {
     await expect(row('zero-readings').locator('.bucket label')).toHaveText(['0%', '—', '—']);
     await expect(row(healthy.name).getByRole('img', { name: /在线告警|在线严重/ })).toHaveCount(0);
 
-    for (const [node, severity, loss] of [[warning, '在线告警', 37], [critical, '在线严重', 52]]) {
+    for (const [node, severity, reasons] of [
+      [warning, '在线告警', ['磁盘88%', '电信丢包34%']],
+      [critical, '在线严重', ['电信丢包52%']]
+    ]) {
       const item = row(node.name);
       const icon = item.getByRole('img', { name: severity, exact: true });
       await expect(icon).toBeVisible();
@@ -169,9 +172,12 @@ for (const width of [1280, 390]) {
       await name.click();
       const title = page.locator('#detailTitle');
       await expect(title).toBeVisible();
-      await expect(title).toContainText(severity);
-      await expect(title).toContainText(`电信丢包 ${loss}%`);
-      if (node === warning) await expect(title).toContainText('磁盘 88%');
+      await expect(title).not.toContainText(/在线告警|在线严重/, { useInnerText: true });
+      const badges = title.locator('.node-status');
+      await expect(badges).toHaveText(reasons, { useInnerText: true });
+      for (const badge of await badges.all()) {
+        await expect(badge.locator('svg')).toBeVisible();
+      }
       await page.locator('#detailClose').click();
     }
 
