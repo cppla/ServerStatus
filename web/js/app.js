@@ -333,6 +333,7 @@ function renderServersView(){
   S.layoutCompact = compact;
   normalizeServersToolbarState();
   renderOsOptions();
+  syncMobileFilterSummary();
   if(compact){
     clearHTML('serversBody');
     renderServersCards();
@@ -406,7 +407,7 @@ function alertStats(){
 
 function normalizeServersToolbarState(){
   const show = S.activeTab === 'servers' && S.servers.length > 10;
-  $('serversToolbar').style.display = show ? 'flex' : 'none';
+  $('serversToolbar').style.display = show ? '' : 'none';
 }
 
 function renderOsOptions(){
@@ -878,8 +879,38 @@ function saveSortPreference(){
     localStorage.setItem(SORT_PREFERENCE_KEY, JSON.stringify({ sort: S.filters.sort, dir: S.filters.dir }));
   }catch(_err){}
 }
+function syncMobileFilterSummary(){
+  const values = [];
+  if(S.filters.os !== 'all') values.push(S.filters.os);
+  if(S.filters.sort !== 'config' || S.filters.dir !== 'asc'){
+    values.push($('sortSelect').selectedOptions[0].textContent + ' ' + $('sortDirection').textContent);
+  }
+  const summary = values.join(' · ');
+  const output = $('mobileFilterValues');
+  if(output.textContent !== summary) output.textContent = summary;
+  $('mobileFilterSummary').hidden = values.length === 0;
+}
+
 function bindFilters(){
   syncSortControls();
+  const toggle = $('mobileFilterToggle');
+  const search = $('serverSearch');
+  const desktopHint = search.placeholder;
+  const updateSearchHint = () => { search.placeholder = isCompactLayout() ? '搜索节点、地区等' : desktopHint; };
+  updateSearchHint();
+  compactLayoutQuery.addEventListener('change', updateSearchHint);
+  toggle.addEventListener('click', () => {
+    toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+  });
+  $('mobileFilterReset').addEventListener('click', () => {
+    S.filters.os = 'all';
+    S.filters.sort = 'config';
+    S.filters.dir = 'asc';
+    syncSortControls();
+    saveSortPreference();
+    renderServersViewNow();
+    toggle.focus();
+  });
   $('serverSearch').addEventListener('input', e => { S.filters.query = e.target.value; scheduleServersRender(); });
   $('statusFilter').addEventListener('click', e => {
     if(e.target.tagName !== 'BUTTON') return;

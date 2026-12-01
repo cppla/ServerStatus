@@ -6,7 +6,7 @@
     <meta name="description" content="云监控,ServerStatus中文版,ServerStatus,ServerStatus cppla" />
     <title>云监控</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-    <link rel="stylesheet" href="css/app.css?v=20261201-8" />
+    <link rel="stylesheet" href="css/app.css?v=20261201-9" />
 </head>
 <body>
     <header class="topbar">
@@ -40,35 +40,42 @@
                 <span>搜索</span>
                 <input id="serverSearch" type="search" autocomplete="off" placeholder="节点 / 地区 / 系统 / 主机名" />
             </label>
+            <button type="button" id="mobileFilterToggle" aria-expanded="false" aria-controls="mobileFilterOptions">筛选</button>
             <div class="segmented" id="statusFilter" role="group" aria-label="状态筛选">
                 <button data-filter="all" class="active">全部</button>
                 <button data-filter="online">在线</button>
                 <button data-filter="offline">离线</button>
                 <button data-filter="alert" title="只显示在线但资源、丢包或流量异常的节点">异常</button>
             </div>
-            <label class="select-field">
-                <span>系统</span>
-                <select id="osFilter">
-                    <option value="all">全部系统</option>
-                </select>
-            </label>
-            <label class="select-field">
-                <span>排序</span>
-                <select id="sortSelect">
-                    <option value="config">配置顺序</option>
-                    <option value="name">节点</option>
-                    <option value="type">虚拟化</option>
-                    <option value="location">位置</option>
-                    <option value="status">在线状态</option>
-                    <option value="load">负载</option>
-                    <option value="cpu">CPU</option>
-                    <option value="memory">内存</option>
-                    <option value="hdd">硬盘</option>
-                    <option value="traffic">月流量</option>
-                    <option value="loss">丢包</option>
-                </select>
-            </label>
-            <button id="sortDirection" class="icon-text" title="切换排序方向">升序</button>
+            <div id="mobileFilterOptions">
+                <label class="select-field">
+                    <span>系统</span>
+                    <select id="osFilter">
+                        <option value="all">全部系统</option>
+                    </select>
+                </label>
+                <label class="select-field">
+                    <span>排序</span>
+                    <select id="sortSelect">
+                        <option value="config">配置顺序</option>
+                        <option value="name">节点</option>
+                        <option value="type">虚拟化</option>
+                        <option value="location">位置</option>
+                        <option value="status">在线状态</option>
+                        <option value="load">负载</option>
+                        <option value="cpu">CPU</option>
+                        <option value="memory">内存</option>
+                        <option value="hdd">硬盘</option>
+                        <option value="traffic">月流量</option>
+                        <option value="loss">丢包</option>
+                    </select>
+                </label>
+                <button id="sortDirection" class="icon-text" title="切换排序方向">升序</button>
+            </div>
+            <div id="mobileFilterSummary" hidden>
+                <span id="mobileFilterValues"></span>
+                <button type="button" id="mobileFilterReset" aria-label="重置系统和排序">重置</button>
+            </div>
         </section>
 
         <section id="panel-servers" class="panel active" aria-labelledby="主机">
@@ -210,6 +217,6 @@
         <a href="https://github.com/cppla/ServerStatus" target="_blank" rel="noopener">ServerStatus中文版</a>
     </footer>
 
-    <script src="js/app.js?v=20261201-10" defer></script>
+    <script src="js/app.js?v=20261201-11" defer></script>
 </body>
 </html>

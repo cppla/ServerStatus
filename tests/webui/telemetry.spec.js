@@ -144,6 +144,16 @@ for (const width of [1280, 390]) {
     const close = page.getByRole('button', { name: '关闭', exact: true });
     const dialog = page.getByRole('dialog');
     await expect(list.getByText('offline-first', { exact: true })).toBeVisible();
+    if (width === 390) {
+      const toggle = page.getByRole('button', { name: '筛选', exact: true });
+      await expect(page.locator('#sortDirection')).toBeHidden();
+      await page.getByRole('button', { name: '异常', exact: true }).focus();
+      await page.keyboard.press('Tab');
+      await expect(trigger).toBeFocused();
+      await toggle.focus();
+      await page.keyboard.press('Enter');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    }
     await page.locator('#sortDirection').focus();
     await page.keyboard.press('Tab');
     await expect(trigger).toBeFocused();
