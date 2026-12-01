@@ -425,12 +425,27 @@ function protoSignal(s){
   const label = { offline: '离线', dual: '双栈在线', ipv4: 'IPv4 在线', ipv6: 'IPv6 在线' }[state];
   return `<span class="proto-signal" data-state="${state}" data-v4="${v4 ? 1 : 0}" data-v6="${v6 ? 1 : 0}" aria-label="${esc(label)}"><i class="v4"></i><i class="v6"></i></span>`;
 }
-function nodeStatusHTML(m){
+const NODE_STATUS_LABELS = { offline: '离线', warning: '在线告警', critical: '在线严重' };
+function nodeStatusIcon(state, decorative = false){
+  if(!state) return '';
+  const label = NODE_STATUS_LABELS[state];
+  const shape = state === 'offline'
+    ? '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>'
+    : '<path d="M10.3 4.1a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3z"/><path d="M12 9v4.5m0 3.3v.1"/>';
+  const accessibility = decorative ? 'aria-hidden="true"' : `role="img" aria-label="${label}"`;
+  return `<svg class="node-state-icon" data-state="${state}" ${accessibility} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">${decorative ? '' : `<title>${label}</title>`}${shape}</svg>`;
+}
+function nodeIdentityHTML(s, m){
+  const name = esc(s.name || '-');
+  const marker = nodeStatusIcon(m.online ? m.rowLevel : 'offline');
+  return `<span class="node-identity"><bdi class="node-name" title="${name}">${name}</bdi>${marker}</span>`;
+}
+function detailNodeStatusHTML(m){
   const state = m.online ? m.rowLevel : 'offline';
   if(!state) return '';
-  const labels = { offline: '× 离线', warning: '⚠ 在线告警', critical: '! 在线严重' };
+  const label = NODE_STATUS_LABELS[state];
   const reason = m.reasons.length ? `<span class="node-alert-reason">${esc(m.reasons.join('、'))}</span>` : '';
-  return `<span class="node-alert"><span class="node-status" data-state="${state}">${labels[state]}</span>${reason}</span>`;
+  return `<span class="node-alert"><span class="node-status" data-state="${state}">${nodeStatusIcon(state, true)}${label}</span>${reason}</span>`;
 }
 const VIRT_PALETTE = ['#06b6d4','#8b5cf6','#10b981','#f59e0b','#3b82f6','#14b8a6','#6366f1','#a855f7','#22c55e','#eab308'];
 function stableHash(value){
@@ -520,11 +535,10 @@ function serverRowSignature(s, m){
 function serverRowHTML(s, m, signature){
   const live = m.online ? s : {};
   const netTotal = `${humanMinMBFromB(s.network_in)} | ${humanMinMBFromB(s.network_out)}`;
-  const alertClass = m.rowLevel ? ` alert-${m.rowLevel}` : '';
-  return `<tr data-key="${esc(s._key)}" data-online="${m.online ? 1 : 0}" data-sig="${esc(signature)}" class="row-server${alertClass}${osClass(s.os)}" style="cursor:${m.online ? 'pointer' : 'default'};">
+  return `<tr data-key="${esc(s._key)}" data-online="${m.online ? 1 : 0}" data-sig="${esc(signature)}" class="row-server${osClass(s.os)}" style="cursor:${m.online ? 'pointer' : 'default'};">
     <td>${protoSignal(s)}</td>
     <td>${trafficCaps(m)}</td>
-    <td><span class="node-name" title="${esc(s.name || '-')}">${esc(s.name || '-')}</span>${nodeStatusHTML(m)}</td>
+    <td>${nodeIdentityHTML(s, m)}</td>
     <td>${virtPill(s.type)}</td>
     <td>${esc(s.location || '-')}</td>
     <td>${esc(live.uptime || '—')}</td>
@@ -576,11 +590,9 @@ function renderServersCards(){
   wrap.innerHTML = visibleServers().map(s => {
     const m = metrics(s);
     const live = m.online ? s : {};
-    const alertClass = m.rowLevel ? ` alert-${m.rowLevel}` : '';
     const spec = serverSpecLabel(s);
-    return `<div class="card${m.online ? '' : ' offline'}${alertClass}${osClass(s.os)}" data-key="${esc(s._key)}" data-online="${m.online ? 1 : 0}">
-      <div class="card-header"><div class="card-title">${esc(s.name || '-')}${spec ? `<span class="card-spec-chip" title="CPU 核心 / 总内存">${esc(spec)}</span>` : ''} <span class="tag">${esc(s.location || '-')}</span></div>${m.online ? protoPill(s) : ''}</div>
-      ${nodeStatusHTML(m)}
+    return `<div class="card${m.online ? '' : ' offline'}${osClass(s.os)}" data-key="${esc(s._key)}" data-online="${m.online ? 1 : 0}">
+      <div class="card-header"><div class="card-title">${nodeIdentityHTML(s, m)}${spec ? `<span class="card-spec-chip" title="CPU 核心 / 总内存">${esc(spec)}</span>` : ''} <span class="tag">${esc(s.location || '-')}</span></div>${m.online ? protoPill(s) : ''}</div>
       <div class="kvlist">
         <div><span class="key">负载</span><span>${hasReading(live.load_1) ? live.load_1.toFixed(2) : '—'}</span></div>
         <div><span class="key">在线</span><span>${esc(live.uptime || '—')}</span></div>
@@ -700,7 +712,7 @@ function refreshDetail(){
   const spec = serverSpecLabel(s);
   const cpuModel = cpuModelLabel(s);
   const shortModel = shortCpuModel(cpuModel);
-  title.innerHTML = `${esc(s.name || '-')} 详情${s.os ? `<span class="os-chip${osClass(s.os)}">${esc(osLabel(s.os))}</span>` : ''}${spec ? `<span class="spec-chip" title="CPU 核心 / 总内存">${esc(spec)}</span>` : ''}${cpuModel ? `<span class="cpu-model-chip" title="${esc(cpuModel)}">${esc(shortModel)}</span>` : ''}${nodeStatusHTML(m)}`;
+  title.innerHTML = `${esc(s.name || '-')} 详情${s.os ? `<span class="os-chip${osClass(s.os)}">${esc(osLabel(s.os))}</span>` : ''}${spec ? `<span class="spec-chip" title="CPU 核心 / 总内存">${esc(spec)}</span>` : ''}${cpuModel ? `<span class="cpu-model-chip" title="${esc(cpuModel)}">${esc(shortModel)}</span>` : ''}${detailNodeStatusHTML(m)}`;
   const modalBox = document.querySelector('#detailModal .modal-box');
   if(modalBox){
     modalBox.classList.toggle('alert-critical', m.rowLevel === 'critical');

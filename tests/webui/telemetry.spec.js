@@ -124,14 +124,19 @@ for (const width of [1280, 390]) {
     };
     const healthy = { name: 'zero-readings', online4: true, ping_10010: 0, load_1: 0, cpu: 0,
       ping_189: 0, missing_metrics: ['ping_189'] };
-    const warning = { name: 'disk-warning', online6: true, hdd_used: 88, hdd_total: 100 };
+    const warning = { name: '🐢🇸🇬2️⃣', online6: true, hdd_used: 88, hdd_total: 100, ping_189: 37 };
     const critical = { name: 'loss-alert', online4: true, ping_189: 52 };
     const otherNodes = Array.from({ length: 7 }, (_, i) => ({ name: `other-${i}`, online4: true }));
     await openWithStats(page, [offline, healthy, warning, critical, ...otherNodes]);
 
     const nodes = page.locator(width === 390 ? '#serversCards .card' : '#serversBody .row-server');
     const row = name => nodes.filter({ hasText: name });
-    await expect(row('offline-node')).toContainText('离线');
+    const offlineIcon = row(offline.name).getByRole('img', { name: '离线', exact: true });
+    await expect(offlineIcon).toBeVisible();
+    await expect(row(offline.name).locator('.node-identity')).toHaveText(offline.name, { useInnerText: true });
+    const offlineBox = await offlineIcon.boundingBox();
+    const offlineStroke = await offlineIcon.evaluate(el => getComputedStyle(el).strokeWidth);
+    await expect(offlineIcon).toHaveCSS('fill', 'none');
     await expect(row('offline-node')).toContainText('5.0MB');
     await expect(row('offline-node')).toContainText('9.0MB');
     await expect(row('offline-node')).not.toContainText('0%');
@@ -140,11 +145,35 @@ for (const width of [1280, 390]) {
 
     await expect(row('zero-readings')).toContainText('0.00');
     await expect(row('zero-readings').locator('.bucket label')).toHaveText(['0%', '—', '—']);
-    await expect(row('zero-readings')).not.toContainText('在线告警');
-    await expect(row('disk-warning')).toContainText('在线告警');
-    await expect(row('disk-warning')).toContainText(/硬盘\s*88%|磁盘\s*88%/);
-    await expect(row('loss-alert')).toContainText('在线严重');
-    await expect(row('loss-alert')).toContainText(/电信丢包\s*52%/);
+    await expect(row(healthy.name).getByRole('img', { name: /在线告警|在线严重/ })).toHaveCount(0);
+
+    for (const [node, severity, loss] of [[warning, '在线告警', 37], [critical, '在线严重', 52]]) {
+      const item = row(node.name);
+      const icon = item.getByRole('img', { name: severity, exact: true });
+      await expect(icon).toBeVisible();
+      await expect(item).not.toContainText(/在线告警|在线严重|电信丢包|磁盘\s*88%/, { useInnerText: true });
+      const name = item.locator('.node-name');
+      await expect(name).toHaveText(node.name);
+      const labelBox = await name.boundingBox();
+      const iconBox = await icon.boundingBox();
+      expect(iconBox.width).toBe(offlineBox.width);
+      expect(iconBox.height).toBe(offlineBox.height);
+      await expect(icon).toHaveCSS('stroke-width', offlineStroke);
+      await expect(icon).toHaveCSS('fill', 'none');
+      const gap = iconBox.x - (labelBox.x + labelBox.width);
+      expect(gap).toBeGreaterThan(0);
+      expect(gap).toBeLessThanOrEqual(16);
+      expect(iconBox.y + iconBox.height / 2).toBeGreaterThan(labelBox.y);
+      expect(iconBox.y + iconBox.height / 2).toBeLessThan(labelBox.y + labelBox.height);
+
+      await name.click();
+      const title = page.locator('#detailTitle');
+      await expect(title).toBeVisible();
+      await expect(title).toContainText(severity);
+      await expect(title).toContainText(`电信丢包 ${loss}%`);
+      if (node === warning) await expect(title).toContainText('磁盘 88%');
+      await page.locator('#detailClose').click();
+    }
 
     await page.getByRole('button', { name: '异常', exact: true }).click();
     await expect(nodes).toHaveCount(2);
@@ -154,7 +183,8 @@ for (const width of [1280, 390]) {
     await page.getByRole('button', { name: '全部', exact: true }).click();
     Object.assign(critical, { online4: false });
     await page.evaluate(() => fetchData());
-    await expect(row('loss-alert')).toContainText('离线');
+    await expect(row('loss-alert').getByRole('img', { name: '离线', exact: true })).toBeVisible();
+    await expect(row('loss-alert').getByRole('img', { name: '在线严重' })).toHaveCount(0);
     await expect(row('loss-alert')).not.toContainText('52%');
   });
 }
