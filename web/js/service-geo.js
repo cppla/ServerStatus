@@ -403,8 +403,22 @@
     stage.append(map,note,tip);
     container.replaceChildren(stage);
     const view = {map,points,clusters,antarctic,note,stage,markers:new Map(),clusterRecords:[],layoutKey:'',dialog:null,pickerIds:[],select:null,tip,title,amount,median,names,more,
-      hoverId:null,focusId:null,tipRecord:null,hideTimer:0,observer:null};
-    const observer = new ResizeObserver(() => positionMarkers(view));
+      hoverId:null,focusId:null,tipRecord:null,observer:null};
+    view.onEscape = event => {
+      if (event.key === 'Escape') dismissTooltip(view);
+    };
+    function leaveHover(event) {
+      if (event.pointerType === 'touch') return;
+      view.hoverId = null;
+      syncTooltip(view);
+    }
+    // The tooltip is docked in the map corner. Keep it open while crossing the map to read it.
+    stage.addEventListener('pointerleave', leaveHover);
+    tip.addEventListener('pointerleave', leaveHover);
+    const observer = new ResizeObserver(() => {
+      positionMarkers(view);
+      syncTooltip(view);
+    });
     view.observer = observer;
     observer.observe(stage);
     views.set(container, view);
@@ -416,9 +430,11 @@
   function syncTooltip(view) {
     const id = view.hoverId || view.focusId;
     const active = id && view.markers.get(id);
-    if (active !== view.tipRecord && view.tipRecord) view.tipRecord.marker.removeAttribute('aria-describedby');
+    const changed = active !== view.tipRecord;
+    if (changed && view.tipRecord) view.tipRecord.marker.removeAttribute('aria-describedby');
     view.tipRecord = active || null;
     if (!active) {
+      document.removeEventListener('keydown', view.onEscape);
       view.tip.hidden = true;
       return;
     }
@@ -429,10 +445,17 @@
     setText(view.names,active.previewNames);
     setText(view.more,active.remainder ? `另有 ${active.remainder} 个节点` : '');
     view.more.hidden = !active.remainder;
+    if (view.tip.hidden) document.addEventListener('keydown', view.onEscape);
     view.tip.hidden = false;
+    if (changed) {
+      // Keep the marker and its callout clickable when the tooltip itself accepts the pointer.
+      view.tip.classList.remove('smgeo-tooltip-above');
+      const box = view.tip.getBoundingClientRect(), marker = active.marker.getBoundingClientRect();
+      view.tip.classList.toggle('smgeo-tooltip-above',
+        marker.left < box.right && marker.right > box.left && marker.top < box.bottom && marker.bottom > box.top);
+    }
   }
   function dismissTooltip(view) {
-    clearTimeout(view.hideTimer);
     view.hoverId = view.focusId = null;
     syncTooltip(view);
   }
@@ -476,28 +499,18 @@
     marker.append(...labels.map(label => label.group),
       svg('circle', {class:'smgeo-touch',cx,cy,r:8}),halo,ring,dot);
     const record = {id,marker,labels,dot,ring,halo,hits:0,total:0,name:'',previewNames:'',medianText:'无读数',remainder:0,selected:false};
-    function select() { if (record.hits > 0) view.select?.(id); }
+    function select() { if (record.selectable) view.select?.(id); }
     marker.addEventListener('click', select);
     marker.addEventListener('pointerenter', event => {
       if (event.pointerType === 'touch') return;
-      clearTimeout(view.hideTimer);
       view.hoverId = id;
       syncTooltip(view);
-    });
-    marker.addEventListener('pointerleave', event => {
-      if (event.pointerType === 'touch' || view.hoverId !== id) return;
-      clearTimeout(view.hideTimer);
-      view.hideTimer = setTimeout(() => {
-        if (view.hoverId === id) view.hoverId = null;
-        syncTooltip(view);
-      },100);
     });
     marker.addEventListener('pointerdown', event => {
       if (event.pointerType === 'touch') dismissTooltip(view);
     });
     marker.addEventListener('focus', () => {
       if (!marker.matches(':focus-visible')) return;
-      clearTimeout(view.hideTimer);
       view.hoverId = null;
       view.focusId = id;
       syncTooltip(view);
@@ -512,11 +525,10 @@
         if (!event.repeat) select();
         return;
       }
-      if (event.key === 'Escape') { dismissTooltip(view); return; }
       const step = {ArrowLeft:-1,ArrowUp:-1,ArrowRight:1,ArrowDown:1}[event.key];
       if (!step) return;
       event.preventDefault();
-      const ids = [...view.markers.values()].filter(r => r.hits && !r.marker.classList.contains('smgeo-grouped')).map(r => r.id);
+      const ids = [...view.markers.values()].filter(r => r.selectable && !r.marker.classList.contains('smgeo-grouped')).map(r => r.id);
       if (!ids.length) return;
       const next = (ids.indexOf(id) + step + ids.length) % ids.length;
       view.markers.get(ids[next]).marker.focus();
@@ -533,7 +545,7 @@
   function restoreMapFocus(view, preferred) {
     for (const id of [...preferred, ...view.markers.keys()]) {
       const region = view.markers.get(id);
-      if (!region?.hits) continue;
+      if (!region?.selectable) continue;
       const cluster = view.clusterRecords.find(record => record.ids.includes(id));
       const target = cluster ? cluster.g : region.marker;
       if (document.activeElement !== target) target.focus({preventScroll:true});
@@ -545,9 +557,11 @@
     const ids = view.pickerIds;
     view.pickerIds = [];
     view.dialog.close();
-    restoreMapFocus(view, ids);
+    if (view.stage.clientWidth) restoreMapFocus(view, ids);
+    else document.querySelector('#smView button[aria-pressed=true]')?.focus({preventScroll:true});
   }
   function openRegionPicker(view, ids) {
+    dismissTooltip(view);
     let dialog = view.dialog;
     if (!dialog) {
       dialog = document.createElement('dialog');
@@ -565,7 +579,7 @@
       view.dialog = dialog;
       options.addEventListener('click', event => {
         const id = event.target.closest('button')?.dataset.region;
-        if (!id || !view.markers.get(id)?.hits) return;
+        if (!view.markers.get(id)?.selectable) return;
         closeRegionPicker(view);
         view.select?.(id);
       });
@@ -597,7 +611,7 @@
         button.append(swatch,name,readout);
         options.append(button);
       }
-      button.disabled = !region.hits;
+      button.disabled = !region.selectable;
       button.dataset.band = region.marker.dataset.band;
       setText(button.children[1],`${region.name} · 命中 ${region.hits} / ${region.total}`);
       setText(button.children[2],region.medianText);
@@ -641,7 +655,10 @@
     view.antarctic.style.display = polar ? '' : 'none';
     const scale = view.map.getScreenCTM()?.a || 0;
     const key = [known.join(','),box,scale].join('|');
-    if (!scale || !view.stage.clientWidth) return;
+    if (!scale || !view.stage.clientWidth) {
+      if (view.dialog?.open) closeRegionPicker(view);
+      return;
+    }
     if (view.layoutKey !== key) {
       view.layoutKey = key;
       view.clusters.replaceChildren();
@@ -671,13 +688,15 @@
       }
     }
     for (const {g,ids} of view.clusterRecords) {
-      g.classList.toggle('smgeo-cluster-selected',ids.some(id => view.markers.get(id)?.selected));
-      const active = ids.map(id => view.markers.get(id)).filter(r => r.hits);
+      const members = ids.map(id => view.markers.get(id));
+      const selected = members.some(record => record.selected);
+      g.classList.toggle('smgeo-cluster-selected',selected);
+      const active = members.filter(record => record.hits);
       const activeBands = new Set(active.map(record => record.marker.dataset.band));
       const uniformBand = activeBands.size === 1 ? active[0].marker.dataset.band : '';
       g.classList.toggle('smgeo-cluster-empty',!active.length);
-      g.setAttribute('aria-disabled', String(!active.length));
-      g.setAttribute('tabindex', active.length ? '0' : '-1');
+      g.setAttribute('aria-disabled', String(!active.length && !selected));
+      g.setAttribute('tabindex', active.length || selected ? '0' : '-1');
       g.classList.toggle('smgeo-cluster-uniform',Boolean(uniformBand && uniformBand !== 'none'));
       g.dataset.band = uniformBand || 'none';
     }
@@ -708,7 +727,7 @@
     let view = views.get(container);
     if (!view || !container.contains(view.stage)) {
       view?.observer.disconnect();
-      if (view) clearTimeout(view.hideTimer);
+      if (view) dismissTooltip(view);
       view = createView(container);
     }
     view.select = onSelect;
@@ -724,15 +743,16 @@
       const {marker,labels,dot,ring,halo} = record;
       const total = Math.max(0, Math.floor(Number(group.count)) || 0);
       const hits = Math.max(0, Math.min(total, Math.floor(Number(group.hits)) || 0));
-      const selected = hits > 0 && id === String(selectedId || '').toUpperCase();
+      const selected = id === String(selectedId || '').toUpperCase();
       const newGeometry = marker.dataset.hits !== String(hits) || selected !== record.selected;
       record.hits = hits;
       record.total = total;
       record.selected = selected;
+      record.selectable = hits > 0 || selected;
       record.name = group.name || regions[id].name;
       if (!Object.hasOwn(callouts,id)) labels[0].name.nodeValue = record.name;
       const median = hits && Number.isFinite(group.colorMs) && group.colorMs >= 0 ? group.colorMs : null;
-      record.medianText = median === null ? '无读数' : `命中读数中位数 ${median} ms`;
+      record.medianText = median === null ? '无读数' : `命中读数中位数 ${formatServiceLatency(median)} ms`;
       marker.dataset.band = median !== null && bands.has(group.band) ? group.band : 'none';
       marker.dataset.colorMs = median === null ? '' : String(median);
       const names = Array.isArray(group.hitNames) ? group.hitNames.filter(n => typeof n === 'string' && n.trim()).slice(0,Math.min(2,hits)) : [];
@@ -740,8 +760,8 @@
       record.remainder = names.length ? hits - names.length : 0;
       marker.dataset.hits = String(hits);
       marker.dataset.total = String(total);
-      marker.setAttribute('aria-disabled',String(hits === 0));
-      marker.setAttribute('tabindex',hits ? '0' : '-1');
+      marker.setAttribute('aria-disabled',String(!record.selectable));
+      marker.setAttribute('tabindex',record.selectable ? '0' : '-1');
       marker.setAttribute('aria-pressed',String(selected));
       marker.setAttribute('aria-label',`${record.name}，命中 ${hits} 个，共 ${total} 个节点，${record.medianText}`);
       if (newGeometry) {
@@ -766,5 +786,5 @@
     positionMarkers(view, focusedIds);
     syncTooltip(view);
   }
-  window.serviceGeo = {draw};
+  window.serviceGeo = {draw, regionCodes: Object.keys(regions)};
 })();

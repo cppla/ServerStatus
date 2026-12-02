@@ -24,6 +24,36 @@ func TestLegacyMonitorResultsUseConfiguredNames(t *testing.T) {
 	}
 }
 
+func TestOfflineMonitorTargetsMatchAgentHandshake(t *testing.T) {
+	doc := minimalTestConfig()
+	doc["monitors"] = []any{
+		map[string]any{"name": "edge", "host": "tcp://127.0.0.1:80", "type": "tcp"},
+		map[string]any{"name": "edge", "host": "TCP://[::1]:443/", "type": "tcp"},
+		map[string]any{"name": "site", "host": "https://example.test/status", "type": "https"},
+	}
+	app := newTestApp(t, doc)
+	names := []string{"edge", "edge (2)", "site"}
+	if targets, ok := app.SnapshotStats()["monitor_targets"].([]string); !ok || !slices.Equal(targets, names) {
+		t.Fatalf("configured targets in offline snapshot: %v", targets)
+	}
+	client, server := net.Pipe()
+	defer client.Close()
+	go NewAgentServer(app).handleConnection(server)
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	reader := bufio.NewReader(client)
+	readContains(t, reader, "Authentication required")
+	fmt.Fprintln(client, "s01:secret")
+	readContains(t, reader, "Authentication successful")
+	readContains(t, reader, "You are connecting via:")
+	for i, host := range []string{"127.0.0.1:80", "[::1]:443", "https://example.test/status"} {
+		line := readContains(t, reader, `"monitor":`)
+		var record MonitorConfig
+		if err := json.Unmarshal([]byte(line), &record); err != nil || record.Name != names[i] || record.Host != host {
+			t.Fatalf("monitor %d: %s (%v)", i, line, err)
+		}
+	}
+}
+
 func TestAgentProtocolAndTrafficState(t *testing.T) {
 	app := newTestApp(t, minimalTestConfig())
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

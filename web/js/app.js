@@ -14,6 +14,7 @@ const initialSortPreference = loadSortPreference();
 const S = {
   updated: 0,
   servers: [],
+  monitorTargets: [],
   ssl: [],
   hist: {},
   loadHist: {},
@@ -225,6 +226,14 @@ function metrics(s){
 
 let nextStatsRequest = 0;
 let lastStatsResponse = 0;
+function snapshotNodeKey(server, occurrences){
+  const identity = server.node_id ? 'node:' + server.node_id
+    : 'labels:' + JSON.stringify([server.name, server.type, server.host, server.location]);
+  const count = occurrences.get(identity) || 0;
+  occurrences.set(identity, count + 1);
+  return identity + '#' + count;
+}
+
 async function fetchData(){
   const request = ++nextStatsRequest;
   try{
@@ -233,18 +242,21 @@ async function fetchData(){
     const data = await res.json();
     if(request < lastStatsResponse) return;
     lastStatsResponse = request;
-    if(data.reload && !shouldSuppressStatsReload()) {
+    const canRefreshDetail = S.openDetailKey && Array.isArray(data.servers);
+    if(data.reload && !canRefreshDetail && !shouldSuppressStatsReload()) {
       location.reload();
       return;
     }
     S.updated = Number(data.updated || 0);
+    const occurrences = new Map();
+    const previousKeys = new Set(S.servers.map(server => server._key));
     S.servers = (data.servers || []).map((server, index) => {
       // Servers may retain numeric placeholders for older API consumers.
       if(Array.isArray(server.missing_metrics)){
         for(const field of server.missing_metrics) delete server[field];
       }
-      const base = [server.name || '-', server.location || '-', server.type || '-'].join('|');
-      const key = `${base}#${index + 1}`;
+      const key = snapshotNodeKey(server, occurrences);
+      previousKeys.delete(key);
       server._key = key;
       server._order = index;
       if(!S.hist[key]) S.hist[key] = { cu: [], ct: [], cm: [] };
@@ -258,7 +270,12 @@ async function fetchData(){
       pushHistory(S.loadHist[key].l15, live.load_15);
       return server;
     });
+    for(const key of previousKeys){
+      delete S.hist[key];
+      delete S.loadHist[key];
+    }
     S.ssl = data.sslcerts || [];
+    S.monitorTargets = Array.isArray(data.monitor_targets) ? data.monitor_targets : [];
     render();
   }catch(err){
     if(request < lastStatsResponse) return;
@@ -269,7 +286,11 @@ async function fetchData(){
   }
 }
 function shouldSuppressStatsReload(){
-  return S.admin.saving || S.activeTab === 'config' || Date.now() < S.suppressStatsReloadUntil;
+  return S.admin.saving || S.activeTab === 'config' || Date.now() < S.suppressStatsReloadUntil || hasConfigDraft();
+}
+function hasConfigDraft(){
+  return Array.from($('configFields').querySelectorAll('input, textarea')).some(field =>
+    field.type === 'checkbox' ? field.checked !== field.defaultChecked : field.validity.badInput || field.value !== field.defaultValue);
 }
 function pushHistory(arr, value){
   arr.push(Number.isFinite(value) && value >= 0 ? value : null);
@@ -346,7 +367,7 @@ function renderServersView(){
 
 function renderMonitorsView(){
   S.layoutCompact = isCompactLayout();
-  window.serviceMapPage.update(S.servers);
+  window.serviceMapPage.update(S.servers, S.monitorTargets);
 }
 
 function renderSSLView(){
@@ -399,7 +420,8 @@ function alertStats(){
 }
 
 function normalizeServersToolbarState(){
-  const show = S.activeTab === 'servers' && S.servers.length > 10;
+  const filtered = S.filters.query.trim() || S.filters.status !== 'all' || S.filters.os !== 'all';
+  const show = S.activeTab === 'servers' && (S.servers.length > 10 || filtered);
   $('serversToolbar').style.display = show ? '' : 'none';
 }
 
@@ -568,13 +590,11 @@ function renderServers(){
     th.classList.toggle('sorted-desc', th.dataset.sort === S.filters.sort && S.filters.dir === 'desc');
   });
   if(!rows.length){
-    if(tbody.dataset.empty !== 'servers'){
+    if(!tbody.querySelector('.empty-row')){
       tbody.innerHTML = `<tr class="empty-row"><td colspan="13" class="muted" style="text-align:center;padding:1rem;">无数据</td></tr>`;
-      tbody.dataset.empty = 'servers';
     }
     return;
   }
-  delete tbody.dataset.empty;
   tbody.querySelector('.empty-row')?.remove();
   const existing = new Map([...tbody.querySelectorAll('tr.row-server')].map(row => [row.dataset.key, row]));
   const desiredKeys = new Set(rows.map(s => s._key));
@@ -819,14 +839,18 @@ function updateTime(){
 }
 
 function bindTabs(){
+  const scrollPositions = new Map();
   $('navTabs').addEventListener('click', e => {
     if(e.target.tagName !== 'BUTTON') return;
     const tab = e.target.dataset.tab;
+    const changingTab = tab !== S.activeTab;
+    if(changingTab) scrollPositions.set(S.activeTab, window.scrollY);
     S.activeTab = tab;
     scheduleServersRender.cancel();
     document.querySelectorAll('.nav button').forEach(btn => btn.classList.toggle('active', btn === e.target));
     document.querySelectorAll('.panel').forEach(panel => panel.classList.toggle('active', panel.id === 'panel-' + tab));
     renderActivePanel();
+    if(changingTab) window.scrollTo(0, scrollPositions.get(tab) || 0);
     if(tab === 'config') ensureAdminChecked();
   });
 }
@@ -939,14 +963,20 @@ async function api(path, options = {}){
   if(!res.ok || data.ok === false) throw new Error(data.error || res.statusText);
   return data;
 }
+let configReadVersion = 0;
 async function ensureAdminChecked(){
-  if(S.admin._checking) return;
+  if(S.admin._checking || S.admin.saving || hasConfigDraft()) return;
+  const version = configReadVersion;
   S.admin._checking = true;
   try{
-    const health = await api('/api/health', { auth:false });
-    S.admin.enabled = !!health.enabled;
-    setAdminStatus(health.enabled ? '管理 API 已启用，输入 token 后可编辑配置。' : '管理 API 未启用：请在容器环境变量设置 ADMIN_TOKEN。', health.enabled ? '' : 'err');
-    if(S.admin.enabled && S.admin.token) await loadConfig();
+    if(!S.admin.connected){
+      const health = await api('/api/health', { auth:false });
+      if(version !== configReadVersion) return;
+      S.admin.enabled = !!health.enabled;
+      setAdminStatus(health.enabled ? '管理 API 已启用，输入 token 后可编辑配置。' : '管理 API 未启用：请在容器环境变量设置 ADMIN_TOKEN。', health.enabled ? '' : 'err');
+      if(!S.admin.enabled || !S.admin.token) return;
+    }
+    await loadConfig(true);
   }catch(err){
     setAdminStatus('无法连接管理 API：' + err.message, 'err');
   }finally{
@@ -958,14 +988,29 @@ function setAdminStatus(text, cls){
   el.className = 'admin-status' + (cls ? ' ' + cls : '');
   el.textContent = text;
 }
-async function loadConfig(){
-  const data = await api('/api/config');
+async function loadConfig(automatic = false){
+  const version = ++configReadVersion;
+  const { selectedType, selectedIndex } = S.admin;
+  let data;
+  try{
+    data = await api('/api/config');
+  }catch(err){
+    if(version === configReadVersion) throw err;
+    return;
+  }
+  if(version !== configReadVersion) return;
+  if(automatic){
+    if(S.admin.saving || hasConfigDraft() || selectedType !== S.admin.selectedType || selectedIndex !== S.admin.selectedIndex) return;
+    if(S.admin.connected && data.revision && data.revision === S.admin.revision) return;
+  }
+  const listFocused = $('configItemList').contains(document.activeElement);
   acceptConfig(data);
   S.admin.selectedIndex = -1;
   S.admin.connected = true;
   setAdminStatus('已连接管理 API，配置可编辑。', 'ok');
   renderConfigList();
   renderConfigEditor();
+  if(listFocused) $('configSearch').focus({ preventScroll: true });
 }
 
 const CONFIG_TYPES = {
@@ -1052,6 +1097,7 @@ function normalizeAdminConfig(config){
   return normalized;
 }
 function acceptConfig(data){
+  configReadVersion++;
   S.admin.config = normalizeAdminConfig(data.config);
   S.admin.revision = data.revision || '';
 }
@@ -1096,9 +1142,9 @@ function renderConfigList(){
   document.querySelectorAll('#configTypeTabs button').forEach(btn => btn.classList.toggle('active', btn.dataset.type === S.admin.selectedType));
   list.innerHTML = visibleItems.map(({ item, index }) => {
     const badge = def.badge(item, index);
-    return `<div class="config-row${S.admin.selectedIndex === index ? ' active' : ''}" data-index="${index}"><div><div class="name">${esc(def.title(item, index))}</div><div class="meta">${esc(def.meta(item, index))}</div></div><span class="badge ${badge.cls}">${esc(badge.text)}</span></div>`;
+    const selected = S.admin.selectedIndex === index;
+    return `<button type="button" class="config-row${selected ? ' active' : ''}" data-index="${index}"${selected ? ' aria-current="true"' : ''}><span><span class="name">${esc(def.title(item, index))}</span><span class="meta">${esc(def.meta(item, index))}</span></span><span class="badge ${badge.cls}">${esc(badge.text)}</span></button>`;
   }).join('') || `<div class="empty-state">${query.trim() ? `未找到匹配的${def.label}配置` : def.empty}</div>`;
-  list.querySelectorAll('.config-row').forEach(row => row.addEventListener('click', () => selectConfigItem(Number(row.dataset.index))));
 }
 function scrollConfigEditorIntoView(){
   if(!window.matchMedia('(max-width: 980px)').matches) return;
@@ -1110,12 +1156,13 @@ function scrollConfigEditorIntoView(){
     window.scrollTo({ top:Math.max(0, top), behavior });
   });
 }
-function selectConfigItem(index){
+function selectConfigItem(index, focusEditor){
   const item = configItems()[index];
   if(!item) return;
   S.admin.selectedIndex = index;
   renderConfigList();
   renderConfigEditor(item);
+  if(focusEditor) $('configFields').querySelector('input, textarea')?.focus();
   scrollConfigEditorIntoView();
 }
 function renderConfigEditor(item){
@@ -1225,6 +1272,10 @@ async function resetServerTraffic(index){
   }
 }
 function bindAdmin(){
+  $('configItemList').addEventListener('click', e => {
+    const row = e.target.closest('button.config-row');
+    if(row) selectConfigItem(Number(row.dataset.index), e.detail === 0);
+  });
   $('adminToken').value = S.admin.token;
   $('adminTokenForm').addEventListener('submit', async e => {
     e.preventDefault();

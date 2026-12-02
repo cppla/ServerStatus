@@ -181,6 +181,19 @@ class ClientHandshakeTests(unittest.TestCase):
                     client['_monitor_thread']('probe', state, 1, stopped)
                 self.assertEqual(client['monitor_value'](state), 'failed')
 
+    def test_tcp_monitor_url_and_plain_address_reach_the_same_port(self):
+        with socket.create_server(('127.0.0.1', 0)) as listener:
+            address = '127.0.0.1:' + str(listener.getsockname()[1])
+            listener.settimeout(2)
+            for name, client in self.clients.items():
+                for target in [address, 'tcp://' + address, 'TCP://' + address + '/']:
+                    with self.subTest(name=name, target=target):
+                        state = {'type': 'tcp', 'host': target}
+                        self.assertGreaterEqual(client['monitor_latency'](state, threading.Event()), 0)
+                        listener.accept()[0].close()
+                for target in ['tcp://[::1]:443', '[::1]:443', '::1:443']:
+                    self.assertEqual(client['monitor_target']('tcp', target), ('::1', 443))
+
     def test_http_and_https_ipv6_literals_connect_to_explicit_port(self):
         try:
             listener = socket.create_server(('::1', 0), family=socket.AF_INET6)

@@ -35,10 +35,15 @@
 .sml-hit .sml-measure { color:var(--text); background:color-mix(in srgb,var(--lat-color) 10%,var(--bg-alt)); }
 .sml-table .sml-empty { height:58px; text-align:center; color:var(--text-dim); }
 @media (max-width:700px) {
+  .sml-scroll { scroll-padding-inline-start:92px; }
+  .sml-name-head,.sml-table tbody .sml-name {
+    position:sticky; inset-inline-start:0; z-index:1; box-shadow:1px 0 var(--border);
+  }
   .sml-name-head { min-width:92px; width:36%; }.sml-region-head { min-width:68px; width:23%; }
   .sml-sort-button { min-height:38px; gap:3px; padding:5px 7px; font-size:11px; }
   .sml-table tbody th, .sml-table tbody td { padding:5px 7px; height:34px; font-size:12px; }
-  .sml-table tbody .sml-name { white-space:normal; overflow-wrap:anywhere; overflow:visible; text-overflow:clip; }
+  .sml-table tbody .sml-name { background:var(--bg-alt); white-space:normal; overflow-wrap:anywhere; overflow:visible; text-overflow:clip; }
   .sml-unit,.sml-table .sml-no-value { font-size:10px; }
-  .sml-wide .sml-reading-head { min-width:74px; }
+  .sml-wide .sml-reading-head { min-width:68px; }
+  .sml-wide .sml-reading-head .sml-sort-button { padding-inline:4px; gap:2px; }
 }

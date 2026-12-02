@@ -8,6 +8,61 @@ async function openWithStats(page, servers) {
   await page.goto('/');
 }
 
+for (const legacy of [false, true]) {
+  test(`node details keep their history after reordering a ${legacy ? 'legacy' : 'current'} snapshot`, async ({ page }) => {
+    const a = { name: '同名', host: 'host-A', location: 'SG', type: 'kvm', online4: true, load_1: 1 };
+    const b = { ...a, host: legacy ? 'host-B' : 'host-A', load_1: 20 };
+    if (!legacy) {
+      a.node_id = 'public-a';
+      b.node_id = 'public-b';
+    }
+    const stats = { servers: [a, b] };
+    await page.route('**/json/stats.json*', route => route.fulfill({ json: stats }));
+    await page.goto('/');
+    await page.locator('button.node-name').first().click();
+    const detail = page.getByRole('dialog');
+    await expect(detail).toContainText('host-A');
+    a.load_1 = 2;
+    stats.servers.reverse();
+    stats.reload = true;
+    await page.evaluate(() => fetchData());
+    await expect(detail).toBeVisible();
+    await expect(detail).toContainText('host-A');
+    const history = await page.evaluate(() => S.loadHist[S.openDetailKey].l1);
+    expect(history).toContain(1);
+    expect(history.at(-1)).toBe(2);
+    expect(history).not.toContain(20);
+    stats.servers = [b];
+    await page.evaluate(() => fetchData());
+    await expect(detail).toBeHidden();
+  });
+}
+
+test('an active search remains clearable when the host count falls to ten', async ({ page }) => {
+  const servers = Array.from({ length: 11 }, (_, i) => ({ name: 'node-' + i, online4: true }));
+  await openWithStats(page, servers);
+  const search = page.locator('#serverSearch');
+  await search.fill('node-10');
+  await expect(page.locator('#serversBody tr.row-server')).toHaveCount(1);
+  servers.pop();
+  await page.evaluate(() => fetchData());
+  await expect(page.locator('#serversBody')).toHaveText('无数据');
+  await expect(search).toBeVisible();
+  await search.fill('');
+  await expect(page.locator('#serversBody tr.row-server')).toHaveCount(10);
+});
+
+test('an empty desktop search shows its message after returning from the mobile layout', async ({ page }) => {
+  await openWithStats(page, Array.from({ length: 11 }, (_, i) => ({ name: 'node-' + i, online4: true })));
+  await page.locator('#serverSearch').fill('missing');
+  await expect(page.locator('#serversBody .empty-row')).toBeVisible();
+  await page.setViewportSize({ width: 600, height: 800 });
+  await expect(page.locator('#serversCards .empty-state')).toBeVisible();
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await expect(page.locator('#serversBody .empty-row')).toHaveText('无数据');
+  await expect(page.locator('#serversBody .empty-row')).toBeVisible();
+});
+
 test('monthly totals include offline usage and support legacy snapshots', async ({ page }) => {
   const offline = { name: 'offline', online4: false, month_network_in: 5_000_000, month_network_out: 0 };
   const legacy = { name: 'legacy', online4: true, network_in: 4_000_000, last_network_in: 1_000_000,
@@ -229,7 +284,6 @@ for (const width of [1280, 390]) {
     const offlineIcon = row(offline.name).getByRole('img', { name: '离线', exact: true });
     await expect(offlineIcon).toBeVisible();
     await expect(row(offline.name).locator('.node-identity')).toHaveText(offline.name, { useInnerText: true });
-    const offlineBox = await offlineIcon.boundingBox();
     const offlineStroke = await offlineIcon.evaluate(el => getComputedStyle(el).strokeWidth);
     await expect(offlineIcon).toHaveCSS('fill', 'none');
     await expect(row('offline-node')).toContainText('5.0MB');
@@ -252,17 +306,30 @@ for (const width of [1280, 390]) {
       await expect(item).not.toContainText(/在线告警|在线严重|电信丢包|磁盘\s*88%/, { useInnerText: true });
       const name = item.locator('.node-name');
       await expect(name).toHaveText(node.name);
-      const labelBox = await name.boundingBox();
-      const iconBox = await icon.boundingBox();
-      expect(iconBox.width).toBe(offlineBox.width);
-      expect(iconBox.height).toBe(offlineBox.height);
+      await expect(async () => {
+        // A stats poll can replace the mobile cards. Compare all boxes from one render.
+        const boxes = await icon.evaluate(el => {
+          const list = el.closest('#serversCards, #serversBody');
+          const offline = list?.querySelector('.node-state-icon[data-state="offline"]');
+          const label = el.parentElement?.querySelector('.node-name');
+          if (!offline || !label) return null;
+          return [label, el, offline].map(node => node.getBoundingClientRect().toJSON());
+        });
+        expect(boxes).not.toBeNull();
+        const [labelBox, iconBox, offlineBox] = boxes;
+        expect(iconBox.width).toBeGreaterThan(0);
+        expect(iconBox.height).toBeGreaterThan(0);
+        expect(iconBox.width).toBe(offlineBox.width);
+        expect(iconBox.height).toBe(offlineBox.height);
+        const gap = iconBox.left - labelBox.right;
+        expect(gap).toBeGreaterThan(0);
+        expect(gap).toBeLessThanOrEqual(16);
+        const center = iconBox.top + iconBox.height / 2;
+        expect(center).toBeGreaterThan(labelBox.top);
+        expect(center).toBeLessThan(labelBox.bottom);
+      }).toPass({ timeout: 5000 });
       await expect(icon).toHaveCSS('stroke-width', offlineStroke);
       await expect(icon).toHaveCSS('fill', 'none');
-      const gap = iconBox.x - (labelBox.x + labelBox.width);
-      expect(gap).toBeGreaterThan(0);
-      expect(gap).toBeLessThanOrEqual(16);
-      expect(iconBox.y + iconBox.height / 2).toBeGreaterThan(labelBox.y);
-      expect(iconBox.y + iconBox.height / 2).toBeLessThan(labelBox.y + labelBox.height);
 
       await name.click();
       const title = page.locator('#detailTitle');
@@ -342,6 +409,26 @@ for (const [width, count] of [[320, 3], [390, 2], [1280, 20]]) {
   });
 }
 
+test('configured service columns survive offline snapshots and follow configuration changes', async ({ page }) => {
+  const stats = { monitor_targets: ['probe', 'probe (2)'], servers: [{ name: 'sg', location: 'SG' }] };
+  await page.route('**/json/stats.json*', route => route.fulfill({ json: stats }));
+  await page.goto('/');
+  await page.getByRole('button', { name: '服务', exact: true }).click();
+  await page.getByRole('button', { name: '全部节点', exact: true }).click();
+  const headings = page.locator('#smList .sml-col-label');
+  await expect(headings).toHaveText(['节点', '地区', 'probe', 'probe (2)']);
+  await expect(serviceValues(page, 'sg')).toHaveText(['离线', '离线']);
+  stats.monitor_targets = ['new probe'];
+  await page.evaluate(() => fetchData());
+  await expect(headings).toHaveText(['节点', '地区', 'new probe']);
+  stats.servers[0].online4 = true;
+  await page.evaluate(() => fetchData());
+  await expect(serviceValues(page, 'sg')).toHaveText(['未上报']);
+  stats.monitor_targets = [];
+  await page.evaluate(() => fetchData());
+  await expect(headings).toHaveText(['节点', '地区']);
+});
+
 test('monitor results preserve delimiters and still accept legacy readings', async ({ page }) => {
   await openWithStats(page, [
     { name: 'old', online4: true, custom: 'payments;asia=0ms;backup=32' },
@@ -352,6 +439,56 @@ test('monitor results preserve delimiters and still accept legacy readings', asy
   await expect(page.locator('#smList .sml-col-label')).toHaveText(['节点', '地区', 'payments;asia', 'backup', 'a=12;b']);
   await expect(serviceValues(page, 'old')).toHaveText(['<1 ms', '32 ms', '未上报']);
   await expect(serviceValues(page, 'new')).toHaveText(['未上报', '未上报', '3 ms']);
+});
+
+test('latency range endpoints include fast and slow successes in the histogram, map and list', async ({ page }) => {
+  const readings = ['0ms', '1', '300', '301', '423', '0', 'failed', 'pending'];
+  const servers = readings.map((value, i) => ({ name: 's' + i, location: 'SG', online4: true, custom: 'probe=' + value }));
+  servers.push({ name: 'offline', location: 'SG', online4: false, custom: 'probe=10' });
+  await openWithStats(page, servers);
+  await page.getByRole('button', { name: '服务', exact: true }).click();
+  const low = page.getByRole('slider', { name: '延迟下限' });
+  const high = page.getByRole('slider', { name: '延迟上限' });
+  const values = page.locator('#smList .sml-hit');
+  const marker = page.locator('.smgeo-marker[data-region="SG"]');
+  const bins = page.locator('[data-range-histogram] [data-bucket]');
+  const median = page.locator('#smRegions [data-region="SG"] .sm-reading');
+
+  await expect(low).toHaveValue('20');
+  await expect(high).toHaveValue('80');
+  await expect(marker).toHaveAttribute('data-hits', '0');
+  await page.getByRole('button', { name: '重置', exact: true }).click();
+  const interval = page.locator('[data-range-value]');
+  await expect(interval).toHaveText('全部延迟');
+  await expect(values).toHaveText(['<1 ms', '1 ms', '300 ms', '301 ms', '423 ms']);
+  await expect(marker).toHaveAttribute('data-hits', '5');
+  await expect(median).toHaveText('300');
+  expect(await bins.evaluateAll(bars => bars.reduce((sum, bar) => sum + Number(bar.dataset.count), 0))).toBe(5);
+
+  await high.press('Home');
+  await expect(interval).toHaveText('<1 ms');
+  await expect(values).toHaveText(['<1 ms']);
+  await expect(median).toHaveText('<1');
+  await expect(marker).toHaveAttribute('aria-label', /中位数 <1 ms/);
+  await expect(bins.first()).toHaveAttribute('data-selected', '1');
+  await expect(bins.last()).toHaveAttribute('data-selected', '0');
+  await high.press('ArrowRight');
+  await low.press('ArrowRight');
+  await expect(values).toHaveText(['1 ms']);
+  await expect(bins.first()).toHaveAttribute('data-selected', '0');
+
+  await high.press('End');
+  await low.press('End');
+  await expect(interval).toHaveText('>300 ms');
+  await expect(values).toHaveText(['301 ms', '423 ms']);
+  await expect(marker).toHaveAttribute('data-hits', '2');
+  await expect(marker).toHaveAttribute('data-color-ms', '362');
+  await expect(median).toHaveText('362');
+  await expect(bins.last()).toHaveAttribute('data-selected', '2');
+  await low.press('ArrowLeft');
+  await high.press('ArrowLeft');
+  await expect(values).toHaveText(['300 ms']);
+  await expect(bins.last()).toHaveAttribute('data-selected', '0');
 });
 
 test('reported service targets drive columns, pooled region medians and latency colors', async ({ page }) => {
@@ -397,6 +534,49 @@ test('reported service targets drive columns, pooled region medians and latency 
   await expect(page.locator('#smRegionHead span')).toHaveText(['地区', '命中', '电信', '联通']);
 });
 
+for (const width of [1280, 390]) {
+  test(`selected service region survives readings leaving its range at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 810 });
+    const servers = [
+      { name: 'Singapore node', location: 'SG', online4: true, custom: 'probe=40' },
+      { name: 'US node', location: 'US', online4: true, custom: 'probe=50' }
+    ];
+    await openWithStats(page, servers);
+    await page.getByRole('button', { name: '服务', exact: true }).click();
+    const marker = page.locator('.smgeo-marker[data-region="SG"]');
+    const region = page.locator('#smRegions [data-region="SG"]');
+    const clear = page.getByRole('button', { name: '清除新加坡筛选' });
+    const names = page.locator('#smList tbody th');
+    const update = () => page.evaluate(() => fetchData());
+    await marker.press('Enter');
+    await expect(names).toHaveText(['Singapore node']);
+
+    servers[0].custom = 'probe=81';
+    await update();
+    await expect(clear).toBeVisible();
+    await expect(region).toHaveAttribute('aria-pressed', 'true');
+    await expect(marker).toHaveAttribute('aria-pressed', 'true');
+    await expect(marker).toHaveAttribute('data-hits', '0');
+    await expect(names).toHaveCount(0);
+    await expect(page.locator('#smList .sml-empty')).toHaveText('新加坡在当前延迟范围内暂无匹配节点。');
+    servers[0].custom = 'probe=40';
+    await update();
+    await expect(names).toHaveText(['Singapore node']);
+
+    const low = page.getByRole('slider', { name: '延迟下限' });
+    await low.press('End');
+    await expect(names).toHaveCount(0);
+    await expect(clear).toBeVisible();
+    await low.press('Home');
+    await expect(names).toHaveText(['Singapore node']);
+
+    servers.shift();
+    await update();
+    await expect(names).toHaveText(['US node']);
+    await expect(clear).toBeHidden();
+  });
+}
+
 test('an open map cluster follows new snapshots and returns focus when its regions disappear or stop matching', async ({ page }) => {
   await page.setViewportSize({ width:390, height:810 });
   const server = location => ({ name:location, location, online4:true, custom:'probe=40' });
@@ -440,4 +620,26 @@ test('an open map cluster follows new snapshots and returns focus when its regio
   await cluster.dispatchEvent('click');
   await cluster.dispatchEvent('keydown', {key:'Enter'});
   await expect(dialog).toBeHidden();
+});
+
+test('codes, flags and region names share one map marker and median', async ({ page }) => {
+  const servers = ['JP', '🇯🇵', '日本'].map((location, i) => ({
+    name: 'node-' + i, location, online4: true, custom: 'probe=' + (30 + i * 10)
+  }));
+  await openWithStats(page, servers);
+  await page.getByRole('button', { name: '服务', exact: true }).click();
+  const japan = page.locator('#smRegions [data-region=JP]');
+  await expect(page.locator('#smMeta')).toHaveText('3 个节点 · 1 个地区');
+  await expect(japan.locator('.sm-reading')).toHaveText('40');
+  await expect(page.locator('#smGeo [data-region=JP]')).toHaveAttribute('data-hits', '3');
+  await japan.click();
+  await expect(page.locator('#smList tbody th')).toHaveCount(3);
+
+  servers[0].location = 'japan';
+  servers.push({ name: 'private', location: '日本机房 A', online4: true, custom: 'probe=60' });
+  await expect(page.locator('#smMeta')).toHaveText('4 个节点 · 2 个地区');
+  await expect(japan.locator('.sm-region-count')).toHaveText('3');
+  await expect(japan).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#smRegions')).toContainText('日本机房 A');
+  await expect(page.locator('#smList tbody th')).toHaveCount(3);
 });

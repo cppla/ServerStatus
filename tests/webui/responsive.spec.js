@@ -5,6 +5,54 @@ const panels = [
   { tab: 'ssl', text: 'tablet-certificate' }
 ];
 
+for (const width of [390, 1280]) {
+  test(`main tabs keep their own scroll position at ${width}px`, async ({ page }) => {
+    const servers = Array.from({ length: 69 }, (_, i) => ({
+      name: 'node-' + i, location: ['SG', 'CN', 'US', 'JP'][i % 4], online4: true, custom: 'probe=40'
+    }));
+    await page.setViewportSize({ width, height: 800 });
+    await page.route('**/json/stats.json*', route => route.fulfill({ json: { servers } }));
+    await page.goto('/');
+    const hosts = page.locator(width <= 700 ? '#serversCards .card' : '#serversBody tr.row-server');
+    await expect(hosts).toHaveCount(69);
+    await hosts.last().scrollIntoViewIfNeeded();
+    const hostY = await page.evaluate(() => window.scrollY);
+    expect(hostY).toBeGreaterThan(800);
+    await page.getByRole('button', { name: '服务', exact: true }).click();
+    await expect(page.locator('#smRange')).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await page.getByRole('button', { name: '主机', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(hostY);
+  });
+}
+
+test('node labels stay visible when reading the last carrier on a narrow phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.route('**/json/stats.json*', route => route.fulfill({ json: { servers: [
+    { name: 'aws-rent-53-8t', online4: true, location: 'SG',
+      monitor_results: [['北京电信', '35'], ['北京移动', '42'], ['北京联通', '54']] }
+  ] } }));
+  await page.goto('/');
+  await page.getByRole('button', { name: '服务', exact: true }).click();
+  await page.getByRole('button', { name: '列表', exact: true }).click();
+  const scroller = page.locator('#smList .sml-scroll');
+  const name = scroller.getByRole('rowheader', { name: 'aws-rent-53-8t' });
+  await expect(name).toBeVisible();
+  const start = (await name.boundingBox()).x;
+  const lastCarrier = scroller.getByRole('button', { name: '北京联通', exact: true });
+  const distance = await scroller.evaluate(el => { el.scrollLeft = el.scrollWidth; return el.scrollLeft; });
+  expect(distance).toBeGreaterThan(0);
+  await expect(lastCarrier).toBeInViewport({ ratio: 1 });
+  expect((await name.boundingBox()).x).toBeCloseTo(start, 0);
+  const header = scroller.getByRole('columnheader').first();
+  const pinned = await header.boundingBox();
+  expect(pinned.x).toBeCloseTo(start, 0);
+  const firstCarrier = scroller.getByText('北京电信', { exact: true });
+  expect((await firstCarrier.boundingBox()).x).toBeGreaterThanOrEqual(pinned.x + pinned.width - 1);
+  await scroller.evaluate(el => { el.scrollLeft = 0; });
+  await expect(scroller.getByRole('button', { name: '地区', exact: true })).toBeInViewport({ ratio: 1 });
+});
+
 for (const { tab, text } of panels) {
   test(`${tab} keeps records visible across desktop and card widths`, async ({ page }) => {
     await page.route(/\/json\/stats\.json(?:\?|$)/, route => route.fulfill({
@@ -94,6 +142,23 @@ test('service map and node list stay usable across desktop and phone widths', as
   }
 });
 
+test('selecting a region in phone landscape brings the first node into view', async ({ page }) => {
+  await page.setViewportSize({ width: 667, height: 375 });
+  const servers = Array.from({ length: 12 }, (_, i) => ({
+    name: 'sg-' + (i + 1), location: 'SG', online4: true, custom: 'probe=40'
+  }));
+  await page.route('**/json/stats.json*', route => route.fulfill({ json: { servers } }));
+  await page.goto('/');
+  await page.getByRole('button', { name: '服务', exact: true }).click();
+  await page.locator('#smGeo').getByRole('button', { name: /新加坡/ }).click();
+  const title = page.getByRole('heading', { name: '节点明细' });
+  await expect(title).toBeFocused();
+  const header = await page.locator('.topbar').boundingBox();
+  const heading = await title.boundingBox();
+  expect(heading.y).toBeGreaterThanOrEqual(header.y + header.height);
+  await expect(page.getByRole('rowheader', { name: 'sg-1', exact: true })).toBeInViewport({ ratio: 1 });
+});
+
 test('lifting or cancelling a second touch preserves the active latency drag', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const input = await page.context().newCDPSession(page);
@@ -105,10 +170,10 @@ test('lifting or cancelling a second touch preserves the active latency drag', a
   const rail = await page.locator('.smr-rail').boundingBox();
   const touch = (type, id, ms) => input.send('Input.dispatchTouchEvent', {
     type,
-    touchPoints: [{ id, x: rail.x + rail.width * (ms - 1) / 299, y: rail.y + rail.height / 2 }]
+    touchPoints: [{ id, x: rail.x + rail.width * ms / 301, y: rail.y + rail.height / 2 }]
   });
 
-  await touch('touchStart', 1, 1);
+  await touch('touchStart', 1, 0);
   await touch('touchMove', 1, 30);
   await expect(lower).toHaveValue('30');
   await touch('touchStart', 2, 250);
@@ -128,5 +193,5 @@ test('lifting or cancelling a second touch preserves the active latency drag', a
   await expect(lower).toHaveValue('80');
   await touch('touchEnd', 3, 250);
   await touch('touchEnd', 1, 80);
-  await expect(page.getByRole('slider', { name: '延迟上限' })).toHaveValue('300');
+  await expect(page.getByRole('slider', { name: '延迟上限' })).toHaveValue('301');
 });

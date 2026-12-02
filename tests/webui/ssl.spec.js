@@ -7,6 +7,33 @@ const certificate = {
   expire_ts: 2_000_000_000, expire_days: 30, mismatch: false
 };
 
+test('long certificate names and domains wrap within their mobile columns', async ({ page }) => {
+  const domain = 'certificatevalidation.monitoring.example.com';
+  await page.route(statsURL, route => route.fulfill({ json: {
+    servers: [], sslcerts: [{ ...certificate, name: domain, domain }]
+  } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.getByRole('button', { name: '证书', exact: true }).click();
+  const card = page.locator('#sslCards .card');
+  await expect(card).toBeVisible();
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const label of [card.locator('.card-title'), card.getByText('域名', { exact: true }).locator('+ span')]) {
+      await expect(label).toHaveText(domain);
+      const fits = await label.evaluate(el => {
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        const bounds = el.getBoundingClientRect();
+        return [...text.getClientRects()].every(line => line.right <= bounds.right + 1);
+      });
+      expect(fits, `certificate text fits at ${width}px`).toBe(true);
+    }
+    await expect(card.getByText('443', { exact: true })).toBeInViewport();
+    await expect(card.getByText('2033-05-18 03:33:20', { exact: true })).toBeInViewport();
+  }
+});
+
 for (const compact of [false, true]) {
   test.describe(compact ? 'SSL cards' : 'SSL table', () => {
     test.use({ viewport: compact ? { width: 390, height: 844 } : { width: 1280, height: 800 }, timezoneId: 'Asia/Shanghai' });

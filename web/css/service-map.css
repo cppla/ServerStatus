@@ -203,3 +203,30 @@ body.light #panel-monitors {
   pointer-events: none;
 }
 #smRange .smr-plot svg { position: relative; }
+
+body.light #smRange {
+  border-color: #cedbe1;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 3%);
+}
+body.light #smRange .smr {
+  --text: #213548;
+  --text-dim: #65798b;
+  --sm-muted: #506578;
+  --bg-alt: #f1f6f8;
+  --surface-soft: #f9fbfc;
+  --sm-line: #c5d4de;
+  --smr-inactive: #bbc9d4;
+  --smr-teal: #147c82;
+  --smr-blue: var(--smr-teal);
+  --smr-indigo: var(--smr-teal);
+  background: var(--bg-alt);
+}
+body.light #smRange .smr output { color: var(--sm-match-ink); }
+body.light #smRange .smr-fill { box-shadow: none; }
+body.light #smRange .smr-thumb {
+  box-shadow: 0 0 0 2px var(--bg-alt), 0 1px 3px rgb(18 72 84 / 18%);
+}
+body.light #smRange .smr-plot::before {
+  background: rgb(20 124 130 / 8%);
+  border-inline-color: rgb(20 124 130 / 18%);
+}

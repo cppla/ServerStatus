@@ -1,12 +1,39 @@
 (() => {
   'use strict';
 
-  const first = 1, last = 300, step = 5, bucketCount = last / step;
+  const first = 0, maxExact = 300, last = maxExact + 1;
+  const step = 5, bucketCount = maxExact / step + 2;
   const namespace = 'http://www.w3.org/2000/svg';
   let sequence = 0;
 
   function limit(value, lower, upper) {
     return Math.max(lower, Math.min(upper, Math.round(value)));
+  }
+
+  // Only the slider position is capped. Map and list statistics keep the reported latency.
+  function sliderPosition(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return NaN;
+    if (ms < 1) return first;
+    return ms > maxExact ? last : ms;
+  }
+
+  function bucketIndex(position) {
+    return position === last ? bucketCount - 1 : Math.ceil(position / step);
+  }
+
+  function boundText(value) {
+    if (value === first) return '小于 1 毫秒';
+    if (value === last) return `大于 ${maxExact} 毫秒`;
+    return `${value} 毫秒`;
+  }
+
+  function rangeText(low, high) {
+    if (low === first && high === last) return '全部延迟';
+    if (high === first) return '<1 ms';
+    if (low === last) return `>${maxExact} ms`;
+    if (low === first) return `≤${high} ms`;
+    if (high === last) return `≥${low} ms`;
+    return low === high ? `${low} ms` : `${low} – ${high} ms`;
   }
 
   function svgNode(tag, attrs) {
@@ -31,29 +58,32 @@
       const selected = svgNode('rect', {...attrs, fill: `url(#${gradientId})`});
       group.append(title, all, selected);
       svg.append(group);
-      return {title, all, selected, group, values: []};
+      const start = (i - 1) * step + 1;
+      const label = i === 0 ? '<1' : i === bucketCount - 1 ? `>${maxExact}` : `${start}–${i * step}`;
+      return {title, label, all, selected, group, values: []};
     });
     let peak = 0;
     return {
       set(values) {
         for (const bucket of bins) bucket.values.length = 0;
         for (const value of values) {
-          if (!Number.isFinite(value) || value < first || value > last) continue;
-          bins[Math.ceil(value / step) - 1].values.push(value);
+          const position = sliderPosition(value);
+          if (Number.isFinite(position)) bins[bucketIndex(position)].values.push(position);
         }
         peak = Math.max(...bins.map(bin => bin.values.length));
-        bins.forEach((bin, index) => {
+        bins.forEach(bin => {
           const height = peak ? bin.values.length * 39 / peak : 0;
           bin.group.dataset.count = String(bin.values.length);
           bin.all.setAttribute('y', 40 - height);
           bin.all.setAttribute('height', height);
-          bin.title.textContent = `${index * step + 1}–${(index + 1) * step} ms · ${bin.values.length} 个读数`;
+          bin.title.textContent = `${bin.label} ms · ${bin.values.length} 个读数`;
         });
         return peak > 0;
       },
       select(low, high) {
-        gradient.setAttribute('x1', (Math.ceil(low / step) - .5) * 10);
-        gradient.setAttribute('x2', Math.max((Math.ceil(low / step) - .5) * 10 + 1, (Math.ceil(high / step) - .5) * 10));
+        const x1 = (bucketIndex(low) + .5) * 10;
+        gradient.setAttribute('x1', x1);
+        gradient.setAttribute('x2', Math.max(x1 + 1, (bucketIndex(high) + .5) * 10));
         for (const bin of bins) {
           const count = bin.values.reduce((sum, value) => sum + Number(low <= value && value <= high), 0);
           const height = peak ? count * 39 / peak : 0;
@@ -70,11 +100,11 @@
     container.innerHTML = `<section class="smr" aria-labelledby="${id}-title">
       <div class="smr-head"><div class="smr-labels"><h2 id="${id}-title">延迟范围</h2><output data-range-value></output></div>
       <button type="button" class="smr-reset" data-range-reset>重置</button></div>
-      <div class="smr-plot"><svg data-range-histogram viewBox="0 0 600 40" preserveAspectRatio="none" role="img" aria-label="1 至 300 毫秒的真实延迟分布，每 5 毫秒一组"></svg><small class="smr-empty" hidden>区间内暂无延迟读数</small></div>
+      <div class="smr-plot"><svg data-range-histogram viewBox="0 0 ${bucketCount * 10} 40" preserveAspectRatio="none" role="img" aria-label="延迟分布，1 至 300 毫秒每 5 毫秒一组，小于 1 和大于 300 毫秒分别计数"></svg><small class="smr-empty" hidden>暂无延迟读数</small></div>
       <div class="smr-slider" data-range-track><div class="smr-rail"><div class="smr-fill"></div><i class="smr-thumb smr-thumb-low"></i><i class="smr-thumb smr-thumb-high"></i></div>
       <input type="range" class="smr-native" data-bound="low" aria-label="延迟下限" step="1" id="${id}-low">
       <input type="range" class="smr-native" data-bound="high" aria-label="延迟上限" step="1" id="${id}-high"></div>
-      <div class="smr-axis" aria-hidden="true"><span>1</span><span>100</span><span>200</span><span>300 ms</span></div>
+      <div class="smr-axis" aria-hidden="true"><span>&lt;1</span><span>100</span><span>200</span><span>&gt;300 ms</span></div>
       <p class="smr-hint"><span>任一监测目标落入区间即命中</span><span>拖动手柄调整范围，拖动选区平移</span></p></section>`;
     const root = container.firstElementChild;
     const output = root.querySelector('output'), track = root.querySelector('[data-range-track]');
@@ -93,9 +123,9 @@
       lower.min = first; lower.max = high;
       upper.min = low; upper.max = last;
       lower.value = low; upper.value = high;
-      lower.setAttribute('aria-valuetext', `${low} 毫秒`);
-      upper.setAttribute('aria-valuetext', `${high} 毫秒`);
-      output.value = `${low} – ${high} ms`;
+      lower.setAttribute('aria-valuetext', boundText(low));
+      upper.setAttribute('aria-valuetext', boundText(high));
+      output.value = rangeText(low, high);
       root.style.setProperty('--smr-low', (low - first) * 100 / (last - first) + '%');
       root.style.setProperty('--smr-high', (high - first) * 100 / (last - first) + '%');
       chart.select(low, high);
@@ -176,6 +206,10 @@
     track.addEventListener('pointercancel', endPointer);
     paint();
     return {
+      matches(ms) {
+        const position = sliderPosition(ms);
+        return low <= position && position <= high;
+      },
       setReadings(values) {
         empty.hidden = chart.set(values);
         chart.select(low, high);

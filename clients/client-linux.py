@@ -623,7 +623,8 @@ def get_realtime_data():
 
 def monitor_target(kind, target):
     if kind == 'tcp':
-        # Accept bracketed IPv6 and the plain host:port form of existing configs.
+        if target[:6].lower() == 'tcp://':
+            target = target[6:].rstrip('/')
         host, port = target.rsplit(':', 1)
         if host.startswith('[') and host.endswith(']'):
             host = host[1:-1]

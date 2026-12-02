@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ type Options struct {
 
 type NodeState struct {
 	Config       ServerConfig
+	PublicID     string
 	Connected    bool
 	Connection   net.Conn
 	ConnectionID uint64
@@ -215,6 +217,7 @@ func (a *App) applyValidatedConfig(doc ConfigDocument, runtime RuntimeConfig, di
 		node := &NodeState{Config: server, AlarmLast: make(map[string]time.Time)}
 		old := oldNodes[server.Username]
 		if old != nil {
+			node.PublicID = old.PublicID
 			node.TrafficIn = old.TrafficIn
 			node.TrafficOut = old.TrafficOut
 			copyWatchdogCooldowns(node.AlarmLast, old.AlarmLast, runtime.Watchdogs)
@@ -224,6 +227,8 @@ func (a *App) applyValidatedConfig(doc ConfigDocument, runtime RuntimeConfig, di
 					a.scheduleOfflineCheck(node)
 				}
 			}
+		} else {
+			node.PublicID = rand.Text()
 		}
 		if old != nil && sameServerIdentity(old.Config, server) {
 			node.Stats = old.Stats
@@ -344,7 +349,8 @@ func (a *App) snapshotStatsLocked(runtime RuntimeConfig, persist bool) map[strin
 		}
 		if persist {
 			saved[trafficNodeID(server.Username)] = persistedNode{
-				In: node.TrafficIn, Out: node.TrafficOut, OS: node.Stats.OS, CPUModel: node.Stats.CPUModel,
+				PublicID: node.PublicID,
+				In:       node.TrafficIn, Out: node.TrafficOut, OS: node.Stats.OS, CPUModel: node.Stats.CPUModel,
 				AlarmLast: maps.Clone(node.AlarmLast), AwaitReconnect: node.Connected || !node.OfflineDue.IsZero(),
 			}
 		}
@@ -354,7 +360,8 @@ func (a *App) snapshotStatsLocked(runtime RuntimeConfig, persist bool) map[strin
 		period := trafficPeriodStart(now, server.MonthStart)
 		monthIn, monthOut := node.TrafficIn.usage(period), node.TrafficOut.usage(period)
 		base := map[string]any{
-			"name": server.Name, "type": server.Type, "host": server.Host, "location": server.Location,
+			"node_id": node.PublicID,
+			"name":    server.Name, "type": server.Type, "host": server.Host, "location": server.Location,
 			"online4": false, "online6": false,
 			"network_in": node.TrafficIn.Last, "network_out": node.TrafficOut.Last,
 			"month_network_in": monthIn, "month_network_out": monthOut,
@@ -393,10 +400,15 @@ func (a *App) snapshotStatsLocked(runtime RuntimeConfig, persist bool) map[strin
 		}
 		servers = append(servers, base)
 	}
+	targets := make([]string, len(runtime.Monitors))
+	for i, monitor := range runtime.Monitors {
+		targets[i] = monitor.Name
+	}
 	result := map[string]any{
-		"servers":  servers,
-		"sslcerts": a.sslSnapshot(runtime.SSLCerts, now),
-		"updated":  strconv.FormatInt(now.Unix(), 10),
+		"monitor_targets": targets,
+		"servers":         servers,
+		"sslcerts":        a.sslSnapshot(runtime.SSLCerts, now),
+		"updated":         strconv.FormatInt(now.Unix(), 10),
 	}
 	if persist {
 		result["node_state"] = saved
@@ -477,6 +489,7 @@ func (b trafficCounter) usage(period string) int64 {
 }
 
 type persistedNode struct {
+	PublicID       string               `json:"public_id,omitempty"`
 	In             trafficCounter       `json:"in"`
 	Out            trafficCounter       `json:"out"`
 	OS             string               `json:"os,omitempty"`
@@ -564,6 +577,9 @@ func (a *App) restorePersistentState() {
 	if previous.NodeState != nil {
 		for username, node := range a.nodes {
 			if saved, ok := previous.NodeState[trafficNodeID(username)]; ok {
+				if saved.PublicID != "" {
+					node.PublicID = saved.PublicID
+				}
 				node.TrafficIn, node.TrafficOut = saved.In, saved.Out
 				node.Stats.OS, node.Stats.CPUModel = saved.OS, saved.CPUModel
 				copyWatchdogCooldowns(node.AlarmLast, saved.AlarmLast, a.runtime.Watchdogs)

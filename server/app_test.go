@@ -305,6 +305,84 @@ func TestTrafficRestoresByUsernameWithDuplicateDisplayLabels(t *testing.T) {
 	}
 }
 
+func TestPublicNodeIDsSurviveReorderingAndRestart(t *testing.T) {
+	doc := minimalTestConfig()
+	first := doc["servers"].([]any)[0].(map[string]any)
+	second := map[string]any{"username": "second-login", "password": "second-secret", "name": "node1", "host": "host1", "type": "kvm", "location": "CN"}
+	doc["servers"] = []any{first, second}
+	app := newTestApp(t, doc)
+	ids := func(app *App) []string {
+		t.Helper()
+		var ids []string
+		for _, value := range app.SnapshotStats()["servers"].([]any) {
+			row := value.(map[string]any)
+			id, ok := row["node_id"].(string)
+			if !ok || id == "" || row["username"] != nil || row["password"] != nil {
+				t.Fatal("public snapshot must contain an opaque ID and omit login fields")
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	before := ids(app)
+	if before[0] == before[1] {
+		t.Fatal("two nodes with identical public labels have the same ID")
+	}
+	public, err := json.Marshal(app.SnapshotStats())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{"s01", "secret", "second-login", "second-secret", trafficNodeID("s01"), trafficNodeID("second-login")} {
+		if strings.Contains(string(public), strconv.Quote(private)) {
+			t.Fatal("public snapshot exposed a login, password or private state key")
+		}
+	}
+	doc["servers"] = []any{second, first}
+	if _, err := app.ReplaceConfig(doc); err != nil {
+		t.Fatal(err)
+	}
+	if reordered := ids(app); reordered[0] != before[1] || reordered[1] != before[0] {
+		t.Fatal("IDs changed after reordering")
+	}
+	restarted, err := NewApp(app.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	if restored := ids(restarted); restored[0] != before[1] || restored[1] != before[0] {
+		t.Fatal("persisted IDs were not restored")
+	}
+	doc["servers"] = []any{first}
+	if _, err := restarted.ReplaceConfig(doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["servers"] = []any{first, second}
+	if _, err := restarted.ReplaceConfig(doc); err != nil {
+		t.Fatal(err)
+	}
+	if recreated := ids(restarted); recreated[1] == before[1] || recreated[0] != before[0] {
+		t.Fatal("removal and recreation should replace only the removed ID")
+	}
+}
+
+func TestLegacySnapshotWithoutPublicID(t *testing.T) {
+	app := newTestApp(t, minimalTestConfig())
+	if err := writeStatsFile(app.opts.StatsPath, map[string]any{
+		"node_state": map[string]any{trafficNodeID("s01"): map[string]any{"in": trafficCounter{Last: 123}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewApp(app.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	node := restarted.nodes["s01"]
+	if node.PublicID == "" || node.TrafficIn.Last != 123 {
+		t.Fatal("old snapshots should restore traffic and retain a freshly generated public ID")
+	}
+}
+
 func TestLegacyTrafficSkipsAmbiguousLabels(t *testing.T) {
 	for _, duplicate := range []string{"saved", "configured"} {
 		t.Run(duplicate, func(t *testing.T) {

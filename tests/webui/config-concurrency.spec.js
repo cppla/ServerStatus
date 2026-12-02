@@ -30,9 +30,14 @@ test('stale monitor forms cannot edit or delete a different monitor', async ({ b
       return (await response).status();
     }
     expect(await remove(a, 'alpha')).toBe(200);
+    const host = b.locator('#configForm [name="host"]');
+    await host.fill('localhost:99');
+    await b.locator('#navTabs [data-tab=ssl]').click();
+    await b.locator('#navTabs [data-tab=config]').click();
+    await expect(b.locator('#configEditorTitle')).toHaveText('编辑监测');
+    await expect(host).toHaveValue('localhost:99');
     expect(await remove(b, 'bravo')).toBe(412);
     await expect(b.locator('#adminStatus')).toContainText('请刷新配置');
-    await b.locator('#configForm [name="host"]').fill('localhost:99');
     const save = b.waitForResponse(r => r.request().method() === 'PUT');
     await b.locator('#configForm button[type="submit"]').click();
     expect((await save).status()).toBe(412);
@@ -46,6 +51,100 @@ test('stale monitor forms cannot edit or delete a different monitor', async ({ b
   } finally {
     for (const page of pages) await page.close();
     for (const name of names) await request.delete('/api/monitors/' + name, { headers });
+  }
+});
+
+test('keyboard selection opens the editor and drafts survive a stats reload signal on another tab', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('serverstatusAdminToken', 'test-token'));
+  await page.goto('/');
+  await page.locator('#navTabs [data-tab=config]').click();
+  await expect(page.locator('#adminStatus')).toContainText('已连接管理 API');
+  const rows = page.locator('#configItemList').getByRole('button');
+  const firstName = await rows.first().locator('.name').textContent();
+  await page.locator('#configSearch').focus();
+  await page.keyboard.press('Tab');
+  await expect(rows.first()).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(rows.first()).toHaveAttribute('aria-current', 'true');
+  await expect(page.locator('#configFields [name=username]')).toBeFocused();
+  const name = page.locator('#configFields [name=name]');
+  await expect(name).toHaveValue(firstName);
+
+  await page.locator('#addConfigItemBtn').click();
+  await name.fill('draft node');
+  await page.locator('#configFields [name=disabled]').check();
+  await page.locator('#navTabs [data-tab=ssl]').click();
+  await page.route('**/json/stats.json*', route => route.fulfill({
+    json: { updated: Math.floor(Date.now() / 1000), servers: [], reload: true,
+      sslcerts: [{name: 'reload marker', error: 'fixture'}] }
+  }));
+  await expect(page.locator('#sslBody')).toContainText('reload marker');
+  await page.locator('#navTabs [data-tab=config]').click();
+  await expect(page.locator('#configEditorTitle')).toHaveText('新增节点');
+  await expect(name).toHaveValue('draft node');
+  await expect(page.locator('#configFields [name=disabled]')).toBeChecked();
+  await page.locator('#refreshConfigBtn').click();
+  await expect(name).toHaveValue('');
+  await expect(page.locator('#configFields [name=disabled]')).not.toBeChecked();
+  await rows.first().focus();
+  await page.keyboard.press('Space');
+  await expect(name).toHaveValue(firstName);
+});
+
+test('a delayed initial config read cannot clear an editor opened after an explicit refresh', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('serverstatusAdminToken', 'test-token'));
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  let reads = 0;
+  await page.route('**/api/config', async route => {
+    const first = ++reads === 1;
+    const response = await route.fetch();
+    if(first) await paused;
+    await route.fulfill({ response });
+  });
+  try {
+    await page.goto('/');
+    await page.locator('#navTabs [data-tab=config]').click();
+    await expect.poll(() => reads).toBe(1);
+    await page.locator('#refreshConfigBtn').click();
+    await expect(page.locator('#adminStatus')).toContainText('已连接管理 API');
+    await page.locator('#configItemList').getByRole('button').first().click();
+    const name = page.locator('#configFields [name=name]');
+    await name.fill('newer draft');
+    const late = page.waitForResponse('**/api/config');
+    release();
+    await (await late).finished();
+    await expect(page.locator('#configEditorTitle')).toHaveText('编辑节点');
+    await expect(name).toHaveValue('newer draft');
+  } finally {
+    release();
+  }
+});
+
+test('returning to a clean editor keeps the selection and picks up external changes', async ({ page, request }) => {
+  const headers = { Authorization: 'Bearer test-token' };
+  const name = 'changed-in-another-session';
+  await page.addInitScript(() => localStorage.setItem('serverstatusAdminToken', 'test-token'));
+  await page.route('**/json/stats.json*', route => route.fulfill({ json: { servers: [], updated: Math.floor(Date.now()/1000) } }));
+  await page.goto('/');
+  const configTab = page.locator('#navTabs [data-tab=config]');
+  const sslTab = page.locator('#navTabs [data-tab=ssl]');
+  await configTab.click();
+  await page.locator('#configItemList').getByRole('button').first().click();
+  await sslTab.click();
+  const read = page.waitForResponse('**/api/config');
+  await configTab.click();
+  await (await read).finished();
+  await expect(page.locator('#configEditorTitle')).toHaveText('编辑节点');
+  await page.locator('#configTypeTabs [data-type=monitors]').click();
+  await sslTab.click();
+  try {
+    const created = await request.post('/api/monitors', { headers, data: { name, host: 'localhost:80', type: 'tcp' } });
+    expect(created.status()).toBe(201);
+    await configTab.click();
+    await expect(page.locator('#configItemList').getByRole('button', { name: new RegExp(name) })).toBeVisible();
+  } finally {
+    await request.delete('/api/monitors/' + name, { headers });
   }
 });
 

@@ -52,7 +52,7 @@
 .smgeo-marker[aria-disabled=true] .smgeo-leader {opacity:.65;}
 .smgeo-marker[aria-disabled=true] .smgeo-match-ring,.smgeo-marker[aria-disabled=true] .smgeo-focus-ring {opacity:0;}
 .smgeo-stage .smgeo-tooltip {
-  position:absolute;left:10px;bottom:8px;z-index:1;pointer-events:none;
+  position:absolute;left:10px;bottom:8px;z-index:1;
   box-sizing:border-box;width:max-content;max-width:min(52%,300px);padding:8px 10px;
   color:var(--geo-text);background:var(--geo-sea);border:1px solid var(--geo-coast);
   border-radius:7px;box-shadow:0 3px 12px rgb(9 22 40 / 12%);font:12px/1.4 var(--font,system-ui,sans-serif);
@@ -73,6 +73,7 @@
 @media(prefers-reduced-motion:reduce) {
   .smgeo-marker *,.smgeo-tooltip {animation:none!important;transition:none!important;}
 }
+.smgeo-stage .smgeo-tooltip-above {top:6px;bottom:auto;}
 .smgeo-stage .smgeo-marker.smgeo-grouped,.smgeo-pin-only .smgeo-full-label,.smgeo-pin-only .smgeo-compact-label {display:none;}
 .smgeo-cluster {cursor:pointer;outline:none;}
 .smgeo-cluster rect {fill:var(--geo-sea);stroke:var(--geo-number);stroke-width:1px;}

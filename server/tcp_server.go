@@ -90,7 +90,12 @@ func (s *AgentServer) handleConnection(conn net.Conn) {
 	var metadata strings.Builder
 	fmt.Fprintf(&metadata, "You are connecting via: IPv%d\n", family)
 	for index, monitor := range monitors {
-		payload := map[string]any{"name": monitor.Name, "host": monitor.Host, "interval": monitor.Interval, "type": monitor.Type, "monitor": index}
+		host := monitor.Host
+		// Older agents expect TCP monitor addresses as host:port on the wire.
+		if scheme, address, ok := strings.Cut(host, "://"); monitor.Type == "tcp" && ok && strings.EqualFold(scheme, "tcp") {
+			host = strings.TrimRight(address, "/")
+		}
+		payload := map[string]any{"name": monitor.Name, "host": host, "interval": monitor.Interval, "type": monitor.Type, "monitor": index}
 		data, _ := json.Marshal(payload)
 		metadata.Write(data)
 		metadata.WriteByte('\n')

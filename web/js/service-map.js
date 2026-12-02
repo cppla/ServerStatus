@@ -1,12 +1,25 @@
 'use strict';
 
+function formatServiceLatency(ms) {
+  return ms < 1 ? '<1' : String(ms);
+}
+
 window.serviceMapPage = (() => {
   const node = id => document.getElementById(id);
   const panel = node('panel-monitors');
   const regionNames = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
   const names = { CN: '中国内地', HK: '中国香港', US: '美国', GB: '英国' };
+  const codeByName = new Map(Object.entries(names).map(([code, name]) => [name, code]));
+  for (const locale of ['zh-CN', 'en']) {
+    for (const style of ['long', 'short']) {
+      const labels = new Intl.DisplayNames(locale, { type: 'region', style });
+      for (const code of window.serviceGeo.regionCodes) {
+        codeByName.set(labels.of(code).toLowerCase(), code);
+      }
+    }
+  }
   const bands = [
-    { id: 'deep-green', max: 10, label: '1–10', description: '1 至 10 ms' },
+    { id: 'deep-green', max: 10, label: '≤10', description: '小于或等于 10 ms' },
     { id: 'green', max: 50, label: '10–50', description: '大于 10，至 50 ms' },
     { id: 'lime', max: 100, label: '50–100', description: '大于 50，至 100 ms' },
     { id: 'amber', max: 200, label: '100–200', description: '大于 100，至 200 ms' },
@@ -26,10 +39,8 @@ window.serviceMapPage = (() => {
   }
   let rows = [], targets = [], groups = [], matches = [];
   let selected = '', showAll = false, frameSignature = null, lastHits = '';
-  let low = 20, high = 80, renderFrame = 0;
-  const range = window.serviceRange.mount(node('smRange'), { low, high, onChange(min, max) {
-    low = min;
-    high = max;
+  let renderFrame = 0;
+  const range = window.serviceRange.mount(node('smRange'), { onChange() {
     if (!renderFrame) renderFrame = requestAnimationFrame(() => {
       renderFrame = 0;
       filterByRange();
@@ -39,8 +50,9 @@ window.serviceMapPage = (() => {
   function region(location) {
     const raw = String(location || '').trim();
     const flag = raw.match(/\p{Regional_Indicator}{2}/u);
-    const id = flag ? Array.from(flag[0], c => String.fromCharCode(c.codePointAt(0) - 0x1f1e6 + 65)).join('')
-                    : /^[a-z]{2}$/i.test(raw) ? raw.toUpperCase() : '';
+    let id = codeByName.get(raw.toLowerCase());
+    if (flag) id = Array.from(flag[0], c => String.fromCharCode(c.codePointAt(0) - 0x1f1e6 + 65)).join('');
+    else if (!id && /^[a-z]{2}$/i.test(raw)) id = raw.toUpperCase();
     return id ? [id, names[id] || regionNames.of(id)] : ['location-' + raw, raw || '位置未标注'];
   }
 
@@ -80,10 +92,7 @@ window.serviceMapPage = (() => {
   }
 
   function filterByRange(force = false) {
-    const masks = rows.map(row => targets.map(t => {
-      const ms = row.readings[t]?.ms;
-      return Number.isFinite(ms) && ms >= low && ms <= high;
-    }));
+    const masks = rows.map(row => targets.map(t => range.matches(row.readings[t]?.ms)));
     const key = masks.map(mask => mask.map(Number).join('')).join('|');
     if (!force && key === lastHits) return;
     lastHits = key;
@@ -105,8 +114,7 @@ window.serviceMapPage = (() => {
     const hitStats = node('smHitStats');
     hitStats.textContent = '命中 ' + matches.length + ' 个节点 · ' + groups.filter(g => g.hits).length + ' 个地区';
     hitStats.dataset.empty = String(matches.length === 0);
-    renderRegions();
-    drawSelection();
+    drawSelection(true);
   }
 
   function setView(view) {
@@ -116,11 +124,26 @@ window.serviceMapPage = (() => {
     }
   }
 
-  function drawSelection() {
-    const selectedGroup = groups.find(g => g.id === selected && g.hits);
+  function drawSelection(rebuildRegions = false) {
+    const selectedGroup = groups.find(g => g.id === selected);
     if (!selectedGroup) selected = '';
-    for (const entry of node('smRegions').children) {
-      entry.setAttribute('aria-pressed', String(entry.dataset.region === selected));
+    const entries = node('smRegions').children;
+    const focused = document.activeElement;
+    const oldIndex = Array.prototype.indexOf.call(entries, focused);
+    if (rebuildRegions) renderRegions();
+    for (const [index, group] of groups.entries()) {
+      const pressed = group === selectedGroup;
+      entries[index].disabled = !pressed && !group.hits;
+      entries[index].setAttribute('aria-pressed', String(pressed));
+    }
+    if (oldIndex !== -1 && (document.activeElement !== focused || focused.disabled)) {
+      const buttons = Array.from(entries);
+      const current = buttons.findIndex(button => button.dataset.region === focused.dataset.region);
+      const start = current === -1 ? oldIndex : current;
+      const target = buttons.slice(start).find(button => !button.disabled)
+        || buttons.slice(0, start).reverse().find(button => !button.disabled)
+        || node('smRange').querySelector('[data-range-reset]');
+      target.focus({ preventScroll: target.dataset.region === focused.dataset.region });
     }
     window.serviceGeo.draw(node('smGeo'), groups, selected, selectRegion);
     const clear = node('smClear');
@@ -132,11 +155,11 @@ window.serviceMapPage = (() => {
     const scope = node('smListScope');
     scope.textContent = showAll ? '仅看命中' : '全部节点';
     const visible = showAll ? rows : selected ? matches.filter(row => row.regionId === selected) : matches;
-    window.serviceList.draw(node('smList'), visible, targets, bandFor);
+    window.serviceList.draw(node('smList'), visible, targets, bandFor, selectedGroup?.name);
   }
 
   function selectRegion(id) {
-    if (!groups.some(g => g.id === id && g.hits)) return;
+    if (id !== selected && !groups.some(g => g.id === id && g.hits)) return;
     showAll = false;
     const mobile = isCompactLayout();
     selected = id === selected && !mobile ? '' : id;
@@ -144,35 +167,66 @@ window.serviceMapPage = (() => {
     drawSelection();
     if (mobile) {
       node('smListTitle').focus({ preventScroll: true });
-      window.scrollTo(0, 0);
+      const headerBottom = document.querySelector('.topbar').getBoundingClientRect().bottom;
+      const listTop = node('smListCard').getBoundingClientRect().top;
+      window.scrollBy(0, listTop - headerBottom - 8);
     }
   }
 
   function renderRegions() {
     const regions = node('smRegions');
-    const focused = regions.contains(document.activeElement) ? document.activeElement.closest('[data-region]')?.dataset.region : '';
     const table = node('smRegionTable');
     table.style.setProperty('--sm-target-count', targets.length || 1);
     table.style.minWidth = targets.length > 2 ? (172 + targets.length * 64) + 'px' : '';
     node('smRegionHead').innerHTML = ['地区', '命中', ...targets].map(s => '<span>' + esc(s) + '</span>').join('');
-    regions.innerHTML = groups.map(g => {
-      const code = /^[A-Z]{2}$/.test(g.id) ? '<small class="sm-code">' + g.id + '</small>' : '';
-      const description = [g.name, '共 ' + g.count + ' 个节点，命中 ' + g.hits + ' 个', ...targets.map(t => t + '区间内中位延迟 ' + (g.medians[t] === null ? '无读数' : g.medians[t] + ' ms'))].join('，');
-      const values = targets.map(t => {
-        const ms = g.medians[t];
-        return '<span class="sm-reading" data-latency-band="' + bandFor(ms) + '">' + (ms === null ? '—' : ms) + '</span>';
-      }).join('');
-      return '<button type="button" class="sm-region-grid" data-region="' + esc(g.id) + '"' + (g.hits ? '' : ' disabled') + ' title="' + esc(description) + '" aria-label="' + esc(description) + '">' +
-        '<span class="sm-region-name">' + code + '<span>' + esc(g.name) + '</span></span>' +
-        '<span class="sm-region-count">' + g.hits + '</span>' + values + '</button>';
-    }).join('');
-    if (focused) [...regions.children].find(b => b.dataset.region === focused)?.focus({ preventScroll: true });
+    const existing = new Map(Array.from(regions.children, button => [button.dataset.region, button]));
+    const ordered = groups.map(group => {
+      let button = existing.get(group.id);
+      if (!button) {
+        button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'sm-region-grid';
+        button.dataset.region = group.id;
+        const code = /^[A-Z]{2}$/.test(group.id) ? '<small class="sm-code">' + group.id + '</small>' : '';
+        button.innerHTML = '<span class="sm-region-name">' + code + '<span></span></span><span class="sm-region-count"></span>';
+      }
+      existing.delete(group.id);
+      button.firstElementChild.lastElementChild.textContent = group.name;
+      button.children[1].textContent = group.hits;
+      const description = [group.name, '共 ' + group.count + ' 个节点，命中 ' + group.hits + ' 个'];
+      for (const [column, target] of targets.entries()) {
+        let cell = button.children[column + 2];
+        if (!cell) {
+          cell = document.createElement('span');
+          cell.className = 'sm-reading';
+          button.append(cell);
+        }
+        const ms = group.medians[target];
+        cell.textContent = ms === null ? '—' : formatServiceLatency(ms);
+        cell.dataset.latencyBand = bandFor(ms);
+        description.push(target + '区间内中位延迟 ' + (ms === null ? '无读数' : cell.textContent + ' ms'));
+      }
+      while (button.children.length > targets.length + 2) button.lastElementChild.remove();
+      button.title = description.join('，');
+      button.setAttribute('aria-label', button.title);
+      return button;
+    });
+    for (const removed of existing.values()) removed.remove();
+    // Reorder siblings around the focused button so a pending Space or pointer click survives.
+    const focused = document.activeElement;
+    let next = null;
+    for (const button of ordered.reverse()) {
+      if (button !== focused && (button.parentElement !== regions || button.nextElementSibling !== next)) {
+        regions.insertBefore(button, next);
+      }
+      next = button;
+    }
   }
 
-  function update(servers) {
-    const signature = JSON.stringify(servers.map(s => [s._key, s.location, s.name, s.host, !!(s.online4 || s.online6), monitorReadings(s)]));
+  function update(servers, configuredTargets = []) {
+    const signature = JSON.stringify([configuredTargets, servers.map(s => [s._key, s.location, s.name, s.host, !!(s.online4 || s.online6), monitorReadings(s)])]);
     if (signature === frameSignature) return;
-    const seen = new Set();
+    const seen = new Set(configuredTargets);
     rows = servers.map((s, index) => {
       const [regionId, regionName] = region(s.location);
       const online = Boolean(s.online4 || s.online6);

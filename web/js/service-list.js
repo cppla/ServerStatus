@@ -82,9 +82,10 @@
     }
     if (!view.rows.length) {
       const tr = element('tr');
-      const message = view.targets.length
+      let message = view.targets.length
         ? '此延迟范围内没有匹配节点，可扩大范围或查看全部节点。'
         : '暂无服务监测读数';
+      if (view.regionName) message = view.regionName + '在当前延迟范围内暂无匹配节点。';
       const cell = element('td', 'sml-empty', message);
       cell.colSpan = view.buttons.size;
       tr.append(cell);
@@ -122,7 +123,7 @@
     if (previous) (view.buttons.get(previous) || view.buttons.get('name')).focus({preventScroll: true});
   }
 
-  function draw(container, rows, targets, bandFor) {
+  function draw(container, rows, targets, bandFor, regionName) {
     let view = views.get(container);
     if (!view) {
       const scroller = element('div', 'sml-scroll');
@@ -134,6 +135,7 @@
       views.set(container, view);
     }
     view.rows = rows;
+    view.regionName = regionName;
     view.bandFor = bandFor;
     const columnsChanged = !view.targets || targets.length !== view.targets.length || targets.some((key, i) => key !== view.targets[i]);
     if (columnsChanged) {
