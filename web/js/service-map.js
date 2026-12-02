@@ -12,16 +12,7 @@ window.serviceMapPage = (() => {
   new ResizeObserver(() => {
     document.documentElement.style.setProperty('--sm-topbar-height', topbar.offsetHeight + 'px');
   }).observe(topbar);
-  const bands = [
-    { id: 'deep-green', max: 10, label: '≤10', description: '小于或等于 10 ms' },
-    { id: 'green', max: 50, label: '10–50', description: '大于 10，至 50 ms' },
-    { id: 'lime', max: 100, label: '50–100', description: '大于 50，至 100 ms' },
-    { id: 'amber', max: 200, label: '100–200', description: '大于 100，至 200 ms' },
-    { id: 'ochre', max: Infinity, label: '>200', description: '大于 200 ms' }
-  ];
-  function bandFor(ms) {
-    return Number.isFinite(ms) ? bands.find(band => ms <= band.max).id : 'none';
-  }
+  const {bands, bandFor} = window.serviceRange;
   const legend = node('smLatencyLegend');
   for (const band of [...bands, { id: 'none', label: '未命中', description: '当前区间内没有读数' }]) {
     const entry = document.createElement('span');
@@ -218,7 +209,7 @@ window.serviceMapPage = (() => {
       const readings = Object.create(null);
       for (const [name, value] of reports[index]) {
         seen.add(name);
-        readings[name] = online ? (monitorResult(value) || { ms: null, label: '未上报' }) : { ms: null, label: '离线' };
+        if (online) readings[name] = monitorResult(value);
       }
       return { id: s._key, name: s.name || '未命名', host: String(s.host || '').trim(),
         position: index + 1, regionId, regionName, online, readings };
@@ -227,7 +218,7 @@ window.serviceMapPage = (() => {
     groups = buildGroups();
     for (const group of groups) distinguishNames(group.members);
     node('smMeta').textContent = rows.length + ' 个节点 · ' + groups.length + ' 个地区';
-    range.setReadings(rows.flatMap(row => Object.values(row.readings).map(r => r.ms).filter(Number.isFinite)));
+    range.setReadings(rows.flatMap(row => Object.values(row.readings).map(r => r?.ms)));
     filterByRange(true);
     frameSignature = signature;
   }

@@ -6,6 +6,17 @@
   const namespace = 'http://www.w3.org/2000/svg';
   let sequence = 0;
 
+  const bands = [
+    { id: 'deep-green', max: 10, label: '≤10', description: '小于或等于 10 ms' },
+    { id: 'green', max: 50, label: '10–50', description: '大于 10，至 50 ms' },
+    { id: 'lime', max: 100, label: '50–100', description: '大于 50，至 100 ms' },
+    { id: 'amber', max: 200, label: '100–200', description: '大于 100，至 200 ms' },
+    { id: 'ochre', max: Infinity, label: '>200', description: '大于 200 ms' }
+  ];
+  function bandFor(ms) {
+    return Number.isFinite(ms) ? bands.find(band => ms <= band.max).id : 'none';
+  }
+
   function limit(value, lower, upper) {
     return Math.max(lower, Math.min(upper, Math.round(value)));
   }
@@ -42,20 +53,18 @@
     return node;
   }
 
-  function histogram(svg, gradientId) {
-    const defs = svgNode('defs', {});
-    const gradient = svgNode('linearGradient', {id: gradientId, gradientUnits: 'userSpaceOnUse', y1: 0, y2: 0});
-    for (const [offset, color] of [['0%', 'var(--smr-teal)'], ['52%', 'var(--smr-blue)'], ['100%', 'var(--smr-indigo)']]) {
-      gradient.append(svgNode('stop', {offset, 'stop-color': color}));
-    }
-    defs.append(gradient);
-    svg.append(defs);
-    const bins = Array.from({length: bucketCount}, (_, i) => {
-      const attrs = {x: i * 10 + 1, width: 8, y: 40, height: 0, rx: .8};
+  function histogram(svg) {
+    // Reserve half a bin for each open end, keeping interior bands aligned with the rail.
+    const edges = [first, step / 2];
+    for (let ms = step; ms < maxExact; ms += step) edges.push(ms);
+    edges.push(last - step / 2, last);
+    const bins = edges.slice(0, -1).map((left, i) => {
+      const width = edges[i + 1] - left;
+      const attrs = {x: left + width * .1, width: width * .8, y: 40, height: 0, rx: .4, ry: .8};
       const group = svgNode('g', {'data-bucket': i});
       const title = svgNode('title', {});
       const all = svgNode('rect', {...attrs, class: 'smr-all'});
-      const selected = svgNode('rect', {...attrs, fill: `url(#${gradientId})`});
+      const selected = svgNode('rect', {...attrs, 'data-latency-band': bandFor(i * step), fill: 'var(--lat-color)'});
       group.append(title, all, selected);
       svg.append(group);
       const start = (i - 1) * step + 1;
@@ -63,6 +72,11 @@
       return {title, label, all, selected, group, values: []};
     });
     let peak = 0;
+    function drawBar(rect, count) {
+      const height = peak ? count * 39 / peak : 0;
+      rect.setAttribute('y', 40 - height);
+      rect.setAttribute('height', height);
+    }
     return {
       set(values) {
         for (const bucket of bins) bucket.values.length = 0;
@@ -72,24 +86,18 @@
         }
         peak = Math.max(...bins.map(bin => bin.values.length));
         bins.forEach(bin => {
-          const height = peak ? bin.values.length * 39 / peak : 0;
-          bin.group.dataset.count = String(bin.values.length);
-          bin.all.setAttribute('y', 40 - height);
-          bin.all.setAttribute('height', height);
-          bin.title.textContent = `${bin.label} ms · ${bin.values.length} 个读数`;
+          const count = bin.values.length;
+          bin.group.dataset.count = String(count);
+          drawBar(bin.all, count);
+          bin.title.textContent = `${bin.label} ms · ${count} 个读数`;
         });
         return peak > 0;
       },
       select(low, high) {
-        const x1 = (bucketIndex(low) + .5) * 10;
-        gradient.setAttribute('x1', x1);
-        gradient.setAttribute('x2', Math.max(x1 + 1, (bucketIndex(high) + .5) * 10));
         for (const bin of bins) {
           const count = bin.values.reduce((sum, value) => sum + Number(low <= value && value <= high), 0);
-          const height = peak ? count * 39 / peak : 0;
           bin.group.dataset.selected = String(count);
-          bin.selected.setAttribute('y', 40 - height);
-          bin.selected.setAttribute('height', height);
+          drawBar(bin.selected, count);
         }
       }
     };
@@ -98,36 +106,40 @@
   function mount(container, options = {}) {
     const id = 'smr-' + (++sequence);
     container.innerHTML = `<section class="smr" aria-labelledby="${id}-title">
-      <div class="smr-head"><div class="smr-labels"><h2 id="${id}-title">延迟范围</h2><output data-range-value></output></div>
+      <div class="smr-head"><div class="smr-labels"><h2 id="${id}-title">延迟范围</h2><output data-range-value for="${id}-low ${id}-high" aria-live="off"></output></div>
       <button type="button" class="smr-reset" data-range-reset>重置</button></div>
-      <div class="smr-plot"><svg data-range-histogram viewBox="0 0 ${bucketCount * 10} 40" preserveAspectRatio="none" role="img" aria-label="延迟分布，1 至 300 毫秒每 5 毫秒一组，小于 1 和大于 300 毫秒分别计数"></svg><small class="smr-empty" hidden>暂无延迟读数</small></div>
+      <div class="smr-plot"><svg data-range-histogram viewBox="0 0 ${last} 40" preserveAspectRatio="none" role="img" aria-label="延迟分布，1 至 300 毫秒每 5 毫秒一组，小于 1 和大于 300 毫秒分别计数"></svg><small class="smr-empty" hidden>暂无延迟读数</small></div>
       <div class="smr-slider" data-range-track><div class="smr-rail"><div class="smr-fill"></div><i class="smr-thumb smr-thumb-low"></i><i class="smr-thumb smr-thumb-high"></i></div>
-      <input type="range" class="smr-native" data-bound="low" aria-label="延迟下限" step="1" id="${id}-low">
-      <input type="range" class="smr-native" data-bound="high" aria-label="延迟上限" step="1" id="${id}-high"></div>
+      <input type="range" class="smr-native" data-bound="low" aria-label="延迟下限" min="${first}" step="1" id="${id}-low">
+      <input type="range" class="smr-native" data-bound="high" aria-label="延迟上限" max="${last}" step="1" id="${id}-high"></div>
       <div class="smr-axis" aria-hidden="true"><span>&lt;1</span><span>100</span><span>200</span><span>&gt;300 ms</span></div>
       <p class="smr-hint"><span>任一监测目标落入区间即命中</span><span>左右拖动手柄调整范围</span></p></section>`;
     const root = container.firstElementChild;
     const output = root.querySelector('output'), track = root.querySelector('[data-range-track]');
     const rail = root.querySelector('.smr-rail'), reset = root.querySelector('[data-range-reset]');
     const lower = root.querySelector('[data-bound=low]'), upper = root.querySelector('[data-bound=high]');
+    const lowThumb = root.querySelector('.smr-thumb-low'), highThumb = root.querySelector('.smr-thumb-high');
+    const stops = bands.map(({id, max}, index) => {
+      const start = index ? bands[index - 1].max : first;
+      return `var(--lat-${id}) ${start * 100 / last}% ${Math.min(max, last) * 100 / last}%`;
+    });
+    root.style.setProperty('--smr-scale', `linear-gradient(to right, ${stops.join(', ')})`);
     const empty = root.querySelector('.smr-empty');
-    const chart = histogram(root.querySelector('svg'), id + '-gradient');
+    const chart = histogram(root.querySelector('svg'));
     let low = limit(options.low ?? first, first, last);
     let high = limit(options.high ?? last, low, last);
     let drag = null;
-    output.setAttribute('for', `${id}-low ${id}-high`);
-    // The output is visible, while each native slider announces its own changing value.
-    output.setAttribute('aria-live', 'off');
 
     function paint() {
-      lower.min = first; lower.max = high;
-      upper.min = low; upper.max = last;
+      lower.max = high; upper.min = low;
       lower.value = low; upper.value = high;
       lower.setAttribute('aria-valuetext', boundText(low));
       upper.setAttribute('aria-valuetext', boundText(high));
       output.value = rangeText(low, high);
-      root.style.setProperty('--smr-low', (low - first) * 100 / (last - first) + '%');
-      root.style.setProperty('--smr-high', (high - first) * 100 / (last - first) + '%');
+      root.style.setProperty('--smr-low', low * 100 / last + '%');
+      root.style.setProperty('--smr-high', high * 100 / last + '%');
+      lowThumb.dataset.latencyBand = bandFor(low);
+      highThumb.dataset.latencyBand = bandFor(high);
       chart.select(low, high);
     }
     function change(a, b) {
@@ -136,21 +148,22 @@
       paint();
       options.onChange?.(low, high);
     }
-    lower.addEventListener('input', () => change(limit(lower.valueAsNumber, first, high), high));
-    upper.addEventListener('input', () => change(low, limit(upper.valueAsNumber, low, last)));
+    lower.addEventListener('input', () => change(lower.valueAsNumber, high));
+    upper.addEventListener('input', () => change(low, upper.valueAsNumber));
     reset.addEventListener('click', () => change(first, last));
 
-    function updatePointer(x) {
-      const rect = rail.getBoundingClientRect();
-      const value = first + (x - rect.left) / rect.width * (last - first);
+    function positionAt(x, rect = rail.getBoundingClientRect()) {
+      return (x - rect.left) / rect.width * last;
+    }
+    function updatePointer(x, value = positionAt(x)) {
       if (!drag.input) {
         // At a shared position, movement left always opens the lower bound; right opens the upper.
         if (Math.abs(x - drag.start) < 2) return;
         drag.input = x < drag.start ? lower : upper;
         drag.input.focus({preventScroll:true});
       }
-      const bound = drag.input === lower ? limit(value - drag.offset, first, high) : limit(value - drag.offset, low, last);
-      if (bound === +drag.input.value) return;
+      const bound = limit(value - drag.offset, Number(drag.input.min), Number(drag.input.max));
+      if (bound === drag.input.valueAsNumber) return;
       drag.input.value = bound;
       drag.input.dispatchEvent(new Event('input', {bubbles:true}));
     }
@@ -158,17 +171,16 @@
       if (drag || e.button !== 0) return;
       e.preventDefault();
       const rect = rail.getBoundingClientRect();
-      const value = first + (e.clientX - rect.left) / rect.width * (last - first);
-      const lowDistance = Math.abs(value - low), highDistance = Math.abs(value - high);
-      const knobRadius = (e.pointerType === 'touch' ? 22 : 12) * (last - first) / rect.width;
-      const nearKnob = Math.min(lowDistance, highDistance) <= knobRadius;
-      let input = lowDistance < highDistance || (lowDistance === highDistance && value <= low) ? lower : upper;
-      if (low === high && nearKnob) input = null;
-      drag = {id:e.pointerId, start:e.clientX, input,
-        offset:nearKnob ? value - (input === upper ? high : low) : 0};
+      const value = positionAt(e.clientX, rect);
+      const handle = value < (low + high) / 2 ? lower : upper;
+      const offset = value - handle.valueAsNumber;
+      const knobRadius = (e.pointerType === 'touch' ? 22 : 12) * last / rect.width;
+      const nearKnob = Math.abs(offset) <= knobRadius;
+      drag = {id:e.pointerId, start:e.clientX, input:low === high && nearKnob ? null : handle,
+        offset:nearKnob ? offset : 0};
       track.setPointerCapture(e.pointerId);
-      if (input) input.focus({preventScroll:true});
-      updatePointer(e.clientX);
+      drag.input?.focus({preventScroll:true});
+      updatePointer(e.clientX, value);
     });
     // A fast slider drag can start a browser fling that consumes the next tap.
     track.addEventListener('touchmove', e => {
@@ -199,5 +211,5 @@
       }
     };
   }
-  window.serviceRange = {mount};
+  window.serviceRange = {mount, bands, bandFor};
 })();

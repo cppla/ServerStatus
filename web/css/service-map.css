@@ -11,11 +11,11 @@ html:has(#panel-monitors.active) { scroll-padding-top: calc(var(--sm-topbar-heig
   --sm-hairline: #2b3645;
   --sm-subtle: #202a36;
   --sm-muted: #9eacc0;
-  --lat-deep-green: #279568;
-  --lat-green: #55bd80;
-  --lat-lime: #adcf64;
-  --lat-amber: #f3c547;
-  --lat-ochre: #e09434;
+  --lat-deep-green: #22895f;
+  --lat-green: #49aa6d;
+  --lat-lime: #a0b94f;
+  --lat-amber: #e2c454;
+  --lat-ochre: #d6a527;
   --lat-none: #78879a;
   --sm-inset: 19px;
   gap: 16px;
@@ -27,11 +27,6 @@ body.light #panel-monitors {
   --sm-hairline: #e9eef3;
   --sm-subtle: #f6f8fb;
   --sm-muted: #596b80;
-  --lat-deep-green: #085d43;
-  --lat-green: #26965c;
-  --lat-lime: #97ba4b;
-  --lat-amber: #e6b239;
-  --lat-ochre: #ab6817;
   --lat-none: #8895a5;
 }
 #panel-monitors h1, #panel-monitors h2, #smMeta { margin: 0; }
@@ -190,16 +185,10 @@ body.light #panel-monitors {
   --bg-alt: #18263e;
   --surface-soft: #20314b;
   --sm-line: #465b77;
-  --smr-inactive: #45566f;
-  --smr-teal: #5ce3cf;
-  --smr-blue: #80b3ff;
-  --smr-indigo: #b0a0ff;
   color: var(--text);
   background: linear-gradient(106deg, #122339 0%, #172a40 40%, #1e2945 100%);
 }
 #smRange .smr output { color: #9be9e0; }
-#smRange .smr-thumb { background: var(--smr-thumb); box-shadow: 0 0 0 3px rgb(167 192 230 / 14%), 0 1px 4px #10213f; }
-#smRange .smr-fill { box-shadow: 0 0 9px rgb(111 190 232 / 30%); }
 #smHitStats {
   display: inline-flex; align-items: center; gap: 7px;
   color: var(--sm-match-ink); font-size: 12px; font-weight: 550;
@@ -216,8 +205,8 @@ body.light #panel-monitors {
   content: "";
   position: absolute;
   inset: 0 calc(100% - var(--smr-high)) -4px var(--smr-low);
-  background: linear-gradient(0deg, rgb(102 196 219 / 14%), rgb(151 163 245 / 5%));
-  border-inline: 1px solid rgb(140 185 230 / 25%);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  border-inline: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
   border-radius: 2px 2px 0 0;
   pointer-events: none;
 }
@@ -234,18 +223,6 @@ body.light #smRange .smr {
   --bg-alt: #f1f6f8;
   --surface-soft: #f9fbfc;
   --sm-line: #c5d4de;
-  --smr-inactive: #bbc9d4;
-  --smr-teal: #147c82;
-  --smr-blue: var(--smr-teal);
-  --smr-indigo: var(--smr-teal);
   background: var(--bg-alt);
 }
 body.light #smRange .smr output { color: var(--sm-match-ink); }
-body.light #smRange .smr-fill { box-shadow: none; }
-body.light #smRange .smr-thumb {
-  box-shadow: 0 0 0 2px var(--bg-alt), 0 1px 3px rgb(18 72 84 / 18%);
-}
-body.light #smRange .smr-plot::before {
-  background: rgb(20 124 130 / 8%);
-  border-inline-color: rgb(20 124 130 / 18%);
-}

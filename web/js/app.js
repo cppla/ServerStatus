@@ -385,32 +385,26 @@ function renderServersViewNow(){
 
 function renderOverview(){
   const total = S.servers.length;
-  const online = S.servers.filter(s => metrics(s).online).length;
-  const alerts = alertStats();
+  let monthDown = 0, monthUp = 0, offline = 0, blocked = 0, abnormal = 0;
+  for(const s of S.servers){
+    const m = metrics(s);
+    monthDown += m.monthIn ?? 0;
+    monthUp += m.monthOut ?? 0;
+    if(!m.online) offline++;
+    else if(m.blocked) blocked++;
+    else if(m.alert) abnormal++;
+  }
+  const alerts = offline + blocked + abnormal;
   const sslWarn = S.ssl.filter(c => sslStatus(c).cls !== 'ok').length;
-  const monthDown = S.servers.reduce((sum, s) => sum + (metrics(s).monthIn ?? 0), 0);
-  const monthUp = S.servers.reduce((sum, s) => sum + (metrics(s).monthOut ?? 0), 0);
   $('overviewCards').innerHTML = [
-    card('在线主机', `${online}/${total}`, '当前在线节点', online === total ? 'ok' : 'warn'),
+    card('在线主机', `${total - offline}/${total}`, '当前在线节点', offline ? 'warn' : 'ok'),
     card('证书风险', sslWarn, sslWarn ? '异常、临期或待检测' : '证书正常', sslWarn ? 'warn' : 'ok'),
     card('本月上行', humanMinMBFromB(monthUp), '上传累计', 'traffic-up'),
     card('本月下行', humanMinMBFromB(monthDown), '下载累计', 'traffic-down'),
-    card('活跃告警', alerts.total, `离线 ${alerts.offline} / 异常 ${alerts.abnormal} / 被墙 ${alerts.blocked}`, alerts.total ? (alerts.offline || alerts.blocked ? 'err' : 'warn') : 'ok')
+    card('活跃告警', alerts, `离线 ${offline} / 异常 ${abnormal} / 被墙 ${blocked}`, offline || blocked ? 'err' : abnormal ? 'warn' : 'ok')
   ].join('');
 }
 function card(label, value, hint, cls){ return `<div class="overview-card ${cls}"><span class="label">${esc(label)}</span><span class="value">${esc(value)}</span><span class="hint">${esc(hint)}</span></div>`; }
-
-function alertStats(){
-  const stats = { offline: 0, abnormal: 0, blocked: 0, total: 0 };
-  S.servers.forEach(s => {
-    const m = metrics(s);
-    if(!m.online) stats.offline++;
-    else if(m.blocked) stats.blocked++;
-    else if(m.alert) stats.abnormal++;
-  });
-  stats.total = stats.offline + stats.abnormal + stats.blocked;
-  return stats;
-}
 
 function normalizeServersToolbarState(){
   const filtered = S.filters.query.trim() || S.filters.status !== 'all' || S.filters.os !== 'all';
@@ -954,6 +948,11 @@ function syncMobileFilterSummary(){
 
 function bindFilters(){
   syncSortControls();
+  function applySort(){
+    syncSortControls();
+    saveSortPreference();
+    renderServersViewNow();
+  }
   const toggle = $('mobileFilterToggle');
   const search = $('serverSearch');
   const desktopHint = search.placeholder;
@@ -967,12 +966,10 @@ function bindFilters(){
     S.filters.os = 'all';
     S.filters.sort = 'config';
     S.filters.dir = 'asc';
-    syncSortControls();
-    saveSortPreference();
-    renderServersViewNow();
+    applySort();
     toggle.focus();
   });
-  $('serverSearch').addEventListener('input', e => { S.filters.query = e.target.value; scheduleServersRender(); });
+  search.addEventListener('input', e => { S.filters.query = e.target.value; scheduleServersRender(); });
   $('statusFilter').addEventListener('click', e => {
     if(e.target.tagName !== 'BUTTON') return;
     S.filters.status = e.target.dataset.filter;
@@ -984,22 +981,16 @@ function bindFilters(){
   $('sortSelect').addEventListener('change', e => {
     S.filters.sort = e.target.value;
     if(S.filters.sort === 'config') S.filters.dir = 'asc';
-    syncSortControls();
-    saveSortPreference();
-    renderServersViewNow();
+    applySort();
   });
   $('sortDirection').addEventListener('click', () => {
     S.filters.dir = S.filters.dir === 'desc' ? 'asc' : 'desc';
-    syncSortControls();
-    saveSortPreference();
-    renderServersViewNow();
+    applySort();
   });
   document.querySelectorAll('#serversTable th[data-sort]').forEach(th => th.addEventListener('click', () => {
     if(S.filters.sort === th.dataset.sort) S.filters.dir = S.filters.dir === 'desc' ? 'asc' : 'desc';
     else S.filters.sort = th.dataset.sort;
-    syncSortControls();
-    saveSortPreference();
-    renderServersViewNow();
+    applySort();
   }));
 }
 
@@ -1068,18 +1059,15 @@ async function loadConfig(automatic = false){
   }
   const listFocused = $('configItemList').contains(document.activeElement);
   acceptConfig(data);
-  S.admin.selectedIndex = -1;
   S.admin.connected = true;
   setAdminStatus('已连接管理 API，配置可编辑。', 'ok');
-  renderConfigList();
-  renderConfigEditor();
+  clearConfigForm();
   if(listFocused) $('configSearch').focus({ preventScroll: true });
 }
 
 const CONFIG_TYPES = {
   servers: {
     label: '节点',
-    addLabel: '新增节点',
     empty: '暂无节点配置',
     searchPlaceholder: '节点名 / 用户名 / 位置 / 主机名',
     searchFields: ['name','username','location','type','host'],
@@ -1100,7 +1088,6 @@ const CONFIG_TYPES = {
   },
   monitors: {
     label: '监测',
-    addLabel: '新增监测',
     empty: '暂无服务监测',
     searchPlaceholder: '名称 / 地址 / 类型',
     searchFields: ['name','host','type'],
@@ -1117,7 +1104,6 @@ const CONFIG_TYPES = {
   },
   sslcerts: {
     label: '证书',
-    addLabel: '新增证书',
     empty: '暂无证书配置',
     searchPlaceholder: '名称 / 域名',
     searchFields: ['name','domain'],
@@ -1135,7 +1121,6 @@ const CONFIG_TYPES = {
   },
   watchdog: {
     label: '告警',
-    addLabel: '新增告警',
     empty: '暂无告警规则',
     searchPlaceholder: '名称 / 规则',
     searchFields: ['name','rule'],
@@ -1195,7 +1180,7 @@ function renderConfigList(){
   const query = activeConfigQuery();
   const lockedHeight = query.trim() ? S.admin.queryHeights[S.admin.selectedType] : 0;
   if(S.admin.selectedIndex >= items.length) S.admin.selectedIndex = -1;
-  $('addConfigItemBtn').textContent = def.addLabel;
+  $('addConfigItemBtn').textContent = '新增' + def.label;
   const search = $('configSearch');
   search.disabled = !S.admin.connected;
   search.placeholder = def.searchPlaceholder;
@@ -1398,9 +1383,7 @@ function bindAdmin(){
   $('configTypeTabs').addEventListener('click', e => {
     if(e.target.tagName !== 'BUTTON') return;
     S.admin.selectedType = e.target.dataset.type;
-    S.admin.selectedIndex = -1;
-    renderConfigList();
-    renderConfigEditor();
+    clearConfigForm();
   });
   $('configSearch').addEventListener('input', e => {
     const key = S.admin.selectedType;

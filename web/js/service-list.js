@@ -108,9 +108,7 @@
       button.type = 'button';
       button.append(element('span', 'sml-col-label', label), arrow);
       button.addEventListener('click', () => {
-        const selected = view.buttons.has(view.sort) ? view.sort : 'name';
-        const direction = selected === view.sort ? view.direction : 1;
-        view.direction = selected === key ? -direction : 1;
+        view.direction = cell.getAttribute('aria-sort') === 'ascending' ? -1 : 1;
         view.sort = key;
         render(view);
       });

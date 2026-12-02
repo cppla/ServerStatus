@@ -440,12 +440,11 @@
     // The tooltip is docked in the map corner. Keep it open while crossing the map to read it.
     stage.addEventListener('pointerleave', leaveHover);
     tip.addEventListener('pointerleave', leaveHover);
-    const observer = new ResizeObserver(() => {
+    view.observer = new ResizeObserver(() => {
       positionMarkers(view);
       syncTooltip(view);
     });
-    view.observer = observer;
-    observer.observe(stage);
+    view.observer.observe(stage);
     views.set(container, view);
     return view;
   }
@@ -592,17 +591,11 @@
       dialog = document.createElement('dialog');
       dialog.className = 'smgeo-region-picker';
       dialog.setAttribute('aria-label','选择相邻地区');
-      const heading = document.createElement('header');
-      const title = document.createElement('strong');
-      title.textContent = '选择相邻地区';
-      const close = document.createElement('button');
-      close.type = 'button'; close.textContent = '关闭'; close.onclick = () => closeRegionPicker(view);
-      heading.append(title,close);
-      const options = document.createElement('div');
-      dialog.append(heading,options);
+      dialog.innerHTML = '<header><strong>选择相邻地区</strong><button type="button">关闭</button></header><div></div>';
+      dialog.querySelector('header button').onclick = () => closeRegionPicker(view);
       view.stage.append(dialog);
       view.dialog = dialog;
-      options.addEventListener('click', event => {
+      dialog.lastElementChild.addEventListener('click', event => {
         const id = event.target.closest('button')?.dataset.region;
         if (!view.markers.get(id)?.selectable) return;
         closeRegionPicker(view);
@@ -618,22 +611,16 @@
     const options = view.dialog.lastElementChild;
     const focused = options.contains(document.activeElement) ? document.activeElement : null;
     const existing = new Map(Array.from(options.children, button => [button.dataset.region,button]));
-    const keep = new Set();
     for (const id of view.pickerIds) {
       const region = view.markers.get(id);
       if (!region) continue;
-      keep.add(id);
       let button = existing.get(id);
+      existing.delete(id);
       if (!button) {
         button = document.createElement('button');
         button.type = 'button';
         button.dataset.region = id;
-        const swatch = document.createElement('i');
-        swatch.className = 'smgeo-picker-swatch';
-        swatch.setAttribute('aria-hidden','true');
-        const name = document.createElement('span');
-        const readout = document.createElement('small');
-        button.append(swatch,name,readout);
+        button.innerHTML = '<i class="smgeo-picker-swatch" aria-hidden="true"></i><span></span><small></small>';
         options.append(button);
       }
       button.disabled = !region.selectable;
@@ -641,7 +628,7 @@
       setText(button.children[1],`${region.name} · 命中 ${region.hits} / ${region.total}`);
       setText(button.children[2],region.medianText);
     }
-    for (const [id,button] of existing) if (!keep.has(id)) button.remove();
+    for (const button of existing.values()) button.remove();
     if (focused && (!focused.isConnected || focused.disabled)) options.querySelector('button:enabled')?.focus({preventScroll:true});
   }
   function refreshRegionPicker(view) {
@@ -759,6 +746,7 @@
     const focusedIds = focusedMapRegions(view);
     const seen = new Set();
     const missing = new Set();
+    const selectedRegion = String(selectedId || '').toUpperCase();
     for (const group of (groups || [])) {
       const id = String(group.id || '').toUpperCase();
       if (!Object.hasOwn(regions,id)) { missing.add(id); continue; }
@@ -768,7 +756,7 @@
       const {marker,labels,dot,ring,halo} = record;
       const total = Math.max(0, Math.floor(Number(group.count)) || 0);
       const hits = Math.max(0, Math.min(total, Math.floor(Number(group.hits)) || 0));
-      const selected = id === String(selectedId || '').toUpperCase();
+      const selected = id === selectedRegion;
       const newGeometry = marker.dataset.hits !== String(hits) || selected !== record.selected;
       record.hits = hits;
       record.total = total;

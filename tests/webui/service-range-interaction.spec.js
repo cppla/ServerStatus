@@ -1,16 +1,93 @@
 const { test, expect } = require('@playwright/test');
 
-async function openServices(page, width) {
-  const regions = ['SG', 'JP', 'US', 'KR', 'CN', 'MY', 'GB', 'HK'];
-  const servers = Array.from({length:69}, (_, i) => ({
-    name:'node-' + i, location:regions[i % regions.length], online4:true,
-    custom:'联通=' + (i < 5 ? 88 : 40) + ';移动=40;电信=' + (i < 5 ? 61 : 40)
-  }));
+const regions = ['SG', 'JP', 'US', 'KR', 'CN', 'MY', 'GB', 'HK'];
+const sampleServers = Array.from({length:69}, (_, i) => ({
+  name:'node-' + i, location:regions[i % regions.length], online4:true,
+  custom:'联通=' + (i < 5 ? 88 : 40) + ';移动=40;电信=' + (i < 5 ? 61 : 40)
+}));
+
+async function openServices(page, width, servers = sampleServers) {
   await page.setViewportSize({width, height:width === 390 ? 844 : 720});
   await page.route('**/json/stats.json*', route => route.fulfill({json:{servers}}));
   await page.goto('/');
   await page.getByRole('button', {name:'服务', exact:true}).click();
 }
+
+async function railColors(page, positions) {
+  const png = await page.locator('.smr-rail').screenshot({ scale: 'css' });
+  return page.evaluate(async ({ png, positions }) => {
+    const bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], {type:'image/png'}));
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    return positions.map(ms => {
+      const x = Math.floor(ms / 301 * bitmap.width);
+      const [r, g, b] = context.getImageData(x, Math.floor(bitmap.height / 2), 1, 1).data;
+      return `rgb(${r}, ${g}, ${b})`;
+    });
+  }, {png:png.toString('base64'), positions});
+}
+
+test('range uses the same absolute latency colors as readings and legend in both themes', async ({ page }) => {
+  const boundaries = [
+    [0, 'deep-green'], [10, 'deep-green'], [11, 'green'], [50, 'green'], [51, 'lime'],
+    [100, 'lime'], [101, 'amber'], [200, 'amber'], [201, 'ochre'], [301, 'ochre']
+  ];
+  const servers = boundaries.map(([ms]) => ({
+    name:`node-${ms}`, location:'SG', online4:true, custom:`电信=${ms}ms`
+  }));
+  await openServices(page, 1280, servers);
+  const lower = page.getByRole('slider', {name:'延迟下限'});
+  const upper = page.getByRole('slider', {name:'延迟上限'});
+  const rail = await page.locator('.smr-rail').boundingBox();
+  for (const ms of [10, 50, 100, 200]) {
+    const [left, right] = await Promise.all([ms / 5, ms / 5 + 1].map(bucket =>
+      page.locator(`[data-bucket="${bucket}"] rect:last-child`).boundingBox()));
+    const gapCenter = (left.x + left.width + right.x) / 2;
+    const railPosition = rail.x + rail.width * ms / 301;
+    expect(Math.abs(gapCenter - railPosition), `${ms} ms color boundary`).toBeLessThanOrEqual(1);
+  }
+  let darkPalette;
+  for (const theme of ['dark', 'light']) {
+    if (theme === 'light') {
+      await page.locator('#themeToggle').click();
+      await expect(page.locator('body')).toHaveClass(/\blight\b/);
+    }
+    const palette = await page.locator('#smLatencyLegend [data-latency-band]:not([data-latency-band=none])')
+      .evaluateAll(items => Object.fromEntries(items.map(item =>
+        [item.dataset.latencyBand, getComputedStyle(item, '::before').backgroundColor])));
+    expect(new Set(Object.values(palette)).size).toBe(5);
+    if (theme === 'dark') darkPalette = palette;
+    else expect(palette).toEqual(darkPalette);
+
+    await expect(page.locator('#smList .sml-hit')).toHaveCount(boundaries.length);
+    for (const [ms, band] of boundaries) {
+      const reading = page.getByRole('row').filter({has:page.getByRole('rowheader', {name:`node-${ms}`, exact:true})})
+        .locator('.sml-hit .sml-measure');
+      expect(await reading.evaluate(el => getComputedStyle(el, '::before').backgroundColor)).toBe(palette[band]);
+      const bucket = page.locator(`[data-bucket="${Math.ceil(ms / 5)}"]`);
+      await expect(bucket).toHaveAttribute('data-selected', '1');
+      await expect(bucket.locator('rect:last-child')).toHaveCSS('fill', palette[band]);
+    }
+    expect(await railColors(page, [7, 35, 75, 150, 230])).toEqual([
+      palette['deep-green'], palette.green, palette.lime, palette.amber, palette.ochre
+    ]);
+    await lower.fill('20');
+    await upper.fill('250');
+    const narrowed = await railColors(page, [7, 35, 75, 150, 230, 280]);
+    expect(narrowed.slice(1, -1)).toEqual([palette.green, palette.lime, palette.amber, palette.ochre]);
+    expect(narrowed[0]).not.toBe(palette['deep-green']);
+    expect(narrowed.at(-1)).not.toBe(palette.ochre);
+    await page.locator('.smr-reset').click();
+    for (const [ms, band] of boundaries) {
+      await upper.fill(String(ms));
+      await lower.fill(String(ms));
+      await expect(page.locator('.smr-thumb-low')).toHaveCSS('background-color', palette[band]);
+      await expect(page.locator('.smr-thumb-high')).toHaveCSS('background-color', palette[band]);
+    }
+    await page.locator('.smr-reset').click();
+  }
+});
 
 for (const width of [390, 715, 1280]) {
   test(`short histogram bars keep their own hit targets above a draggable slider at ${width}px`, async ({ page }) => {
