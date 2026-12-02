@@ -24,8 +24,6 @@ body:not(.light) .smr { --smr-teal:#52bfc4; --smr-blue:#86a8ee; --smr-indigo:#aa
 .smr-slider:before { content:''; position:absolute; inset:0 -10px -12px; }
 .smr-rail { position:absolute; left:0; right:0; top:6px; height:4px; border-radius:5px; background:color-mix(in srgb,var(--text-dim) 25%,var(--bg-alt)); pointer-events:none; }
 .smr-fill { position:absolute; inset:0 calc(100% - var(--smr-high)) 0 var(--smr-low); border-radius:5px; background:linear-gradient(90deg,var(--smr-teal),var(--smr-indigo)); }
-.smr-fill::after { content:''; position:absolute; inset:-6px min(12px, 40%) -12px; pointer-events:auto; cursor:grab; }
-.smr-slider[data-panning=true], .smr-slider[data-panning=true] .smr-fill::after { cursor:grabbing; }
 .smr-thumb { position:absolute; top:50%; transform:translate(-50%,-50%); width:15px; height:15px; border:2px solid var(--smr-thumb); background:var(--bg-alt); border-radius:50%; box-shadow:0 1px 3px #12243a25; }
 .smr-thumb-low { --smr-thumb:var(--smr-teal); left:var(--smr-low); }
 .smr-thumb-high { --smr-thumb:var(--smr-indigo); left:var(--smr-high); }

@@ -105,16 +105,15 @@
       <input type="range" class="smr-native" data-bound="low" aria-label="延迟下限" step="1" id="${id}-low">
       <input type="range" class="smr-native" data-bound="high" aria-label="延迟上限" step="1" id="${id}-high"></div>
       <div class="smr-axis" aria-hidden="true"><span>&lt;1</span><span>100</span><span>200</span><span>&gt;300 ms</span></div>
-      <p class="smr-hint"><span>任一监测目标落入区间即命中</span><span>拖动手柄调整范围，拖动选区平移</span></p></section>`;
+      <p class="smr-hint"><span>任一监测目标落入区间即命中</span><span>左右拖动手柄调整范围</span></p></section>`;
     const root = container.firstElementChild;
     const output = root.querySelector('output'), track = root.querySelector('[data-range-track]');
     const rail = root.querySelector('.smr-rail'), reset = root.querySelector('[data-range-reset]');
     const lower = root.querySelector('[data-bound=low]'), upper = root.querySelector('[data-bound=high]');
     const empty = root.querySelector('.smr-empty');
     const chart = histogram(root.querySelector('svg'), id + '-gradient');
-    const initialLow = limit(options.low ?? 20, first, last);
-    const initialHigh = limit(options.high ?? 80, initialLow, last);
-    let low = initialLow, high = initialHigh;
+    let low = limit(options.low ?? first, first, last);
+    let high = limit(options.high ?? last, low, last);
     let drag = null;
     output.setAttribute('for', `${id}-low ${id}-high`);
     // The output is visible, while each native slider announces its own changing value.
@@ -139,30 +138,11 @@
     }
     lower.addEventListener('input', () => change(limit(lower.valueAsNumber, first, high), high));
     upper.addEventListener('input', () => change(low, limit(upper.valueAsNumber, low, last)));
-    reset.addEventListener('click', () => change(initialLow, initialHigh));
+    reset.addEventListener('click', () => change(first, last));
 
-    function updatePointer(x, released = false) {
+    function updatePointer(x) {
       const rect = rail.getBoundingClientRect();
       const value = first + (x - rect.left) / rect.width * (last - first);
-      if (drag.canPan) {
-        const distance = x - drag.start;
-        if (!drag.panning && Math.abs(distance) >= 4) {
-          drag.panning = true;
-          track.dataset.panning = 'true';
-        }
-        if (drag.panning) {
-          const width = drag.high - drag.low;
-          const left = limit(drag.low + distance / rect.width * (last - first), first, last - width);
-          if (left !== low) {
-            change(left, left + width);
-            lower.dispatchEvent(new Event('input', {bubbles:true}));
-            upper.dispatchEvent(new Event('input', {bubbles:true}));
-          }
-          return;
-        }
-        // A tap inside the interval selects the nearer endpoint on release.
-        if (!released) return;
-      }
       if (!drag.input) {
         // At a shared position, movement left always opens the lower bound; right opens the upper.
         if (Math.abs(x - drag.start) < 2) return;
@@ -180,16 +160,11 @@
       const rect = rail.getBoundingClientRect();
       const value = first + (e.clientX - rect.left) / rect.width * (last - first);
       const lowDistance = Math.abs(value - low), highDistance = Math.abs(value - high);
-      const inside = value > low && value < high;
-      let knobRadius = (e.pointerType === 'touch' ? 22 : 12) * (last - first) / rect.width;
-      // Reserve the middle of a narrow interval for panning even when the handle hit areas overlap.
-      if (inside) knobRadius = Math.min(knobRadius, (high - low) * .4);
+      const knobRadius = (e.pointerType === 'touch' ? 22 : 12) * (last - first) / rect.width;
       const nearKnob = Math.min(lowDistance, highDistance) <= knobRadius;
       let input = lowDistance < highDistance || (lowDistance === highDistance && value <= low) ? lower : upper;
       if (low === high && nearKnob) input = null;
-      // A full interval cannot pan. An interior drag adjusts the nearer endpoint instead.
-      const canPan = (low > first || high < last) && !nearKnob && inside;
-      drag = {id:e.pointerId, start:e.clientX, input, low, high, canPan, panning:false,
+      drag = {id:e.pointerId, start:e.clientX, input,
         offset:nearKnob ? value - (input === upper ? high : low) : 0};
       track.setPointerCapture(e.pointerId);
       if (input) input.focus({preventScroll:true});
@@ -202,14 +177,13 @@
     track.addEventListener('pointermove', e => {if (drag?.id === e.pointerId) updatePointer(e.clientX);});
     track.addEventListener('pointerup', e => {
       if (drag?.id !== e.pointerId) return;
-      updatePointer(e.clientX, true);
+      updatePointer(e.clientX);
       if (!drag.input) (low === last ? lower : upper).focus({preventScroll:true});
       endPointer(e);
     });
     function endPointer(e) {
       if (drag?.id !== e.pointerId) return;
       drag = null;
-      delete track.dataset.panning;
     }
     track.addEventListener('lostpointercapture', endPointer);
     track.addEventListener('pointercancel', endPointer);

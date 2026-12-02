@@ -16,8 +16,7 @@ for (const width of [390, 715, 1280]) {
   test(`short histogram bars keep their own hit targets above a draggable slider at ${width}px`, async ({ page }) => {
     await openServices(page, width);
     const range = page.locator('[data-range-value]');
-    await expect(range).toHaveText('20 – 80 ms');
-    // Test both the selected interval's drag surface and the rest of the track.
+    await expect(range).toHaveText('全部延迟');
     for (const bucket of [13, 18]) {
       const bin = page.locator(`[data-bucket="${bucket}"]`);
       await expect(bin).toHaveAttribute('data-count', '5');
@@ -29,27 +28,31 @@ for (const width of [390, 715, 1280]) {
         document.elementFromPoint(x, y)?.closest('[data-bucket]')?.dataset.bucket, {x, y});
       expect(hit).toBe(String(bucket));
       await page.mouse.click(x, y);
-      await expect(range).toHaveText('20 – 80 ms');
+      await expect(range).toHaveText('全部延迟');
     }
     const rail = await page.locator('.smr-rail').boundingBox();
     const x = ms => rail.x + rail.width * ms / 301;
     const y = rail.y + rail.height / 2;
-    await page.mouse.move(x(80), y);
+    await page.mouse.click(x(75), y);
+    await expect(range).toHaveText('≥75 ms');
+    // Drags starting inside the selection move only the nearer endpoint.
+    await page.mouse.move(x(205), y);
     await page.mouse.down();
-    await page.mouse.move(x(150), y);
+    await page.mouse.move(x(230), y);
     await page.mouse.up();
-    await expect(page.locator('[data-bound=high]')).toHaveValue('150');
-    await page.mouse.move(x(85), y);
-    await page.mouse.down();
+    await expect(range).toHaveText('75 – 230 ms');
     await page.mouse.move(x(115), y);
+    await page.mouse.down();
+    await page.mouse.move(x(135), y);
     await page.mouse.up();
-    await expect(range).toHaveText('50 – 180 ms');
+    await expect(range).toHaveText('135 – 230 ms');
   });
 }
 
 for (const width of [960, 1280]) {
-  test(`mouse can pan a narrow interval and still adjust each handle at ${width}px`, async ({ page }) => {
+  test(`mouse can adjust each handle of a narrow or collapsed interval at ${width}px`, async ({ page }) => {
     await openServices(page, width);
+    await page.getByRole('slider', { name: '延迟下限' }).fill('20');
     const upper = page.getByRole('slider', { name: '延迟上限' });
     await upper.press('Home');
     for (let i = 0; i < 8; i++) await upper.press('ArrowRight');
@@ -64,17 +67,18 @@ for (const width of [960, 1280]) {
       await page.mouse.move(x(to), y);
       await page.mouse.up();
     }
-    const cursors = await page.evaluate(({xs, y}) => xs.map(x => {
-      const hit = document.elementFromPoint(x, y);
-      return getComputedStyle(hit, hit.matches('.smr-fill') ? '::after' : null).cursor;
-    }), {xs:[x(20), x(24), x(28)], y});
-    expect(cursors).toEqual(['pointer', 'grab', 'pointer']);
-    await drag(24, 64);
-    await expect(range).toHaveText('60 – 68 ms');
-    await drag(68, 72);
-    await expect(range).toHaveText('60 – 72 ms');
-    await drag(60, 55);
-    await expect(range).toHaveText('55 – 72 ms');
+    await drag(28, 72);
+    await expect(range).toHaveText('20 – 72 ms');
+    await drag(20, 30);
+    await expect(range).toHaveText('30 – 72 ms');
+    await drag(30, 90);
+    await expect(range).toHaveText('72 ms');
+    await drag(72, 50);
+    await expect(range).toHaveText('50 – 72 ms');
+    await drag(50, 90);
+    await expect(range).toHaveText('72 ms');
+    await drag(72, 90);
+    await expect(range).toHaveText('72 – 90 ms');
   });
 }
 
@@ -123,31 +127,25 @@ test.describe('mobile touch range', () => {
     }
 
     // Start on the inside edge of the upper handle's finger target.
-    await drag(x(80) - 17, x(110) - 17, centerY - 15);
-    await expect(lower).toHaveValue('20');
+    await expect(range).toHaveText('全部延迟');
+    await drag(x(301) - 17, x(110) - 17, centerY - 15);
+    await expect(lower).toHaveValue('0');
     await expect(upper).toHaveValue('110');
-    await drag(x(20), x(70));
+    await drag(x(0), x(70));
     await expect(range).toHaveText('70 – 110 ms');
     await expect(page.locator('#smHitStats')).toContainText('命中 5 个节点');
     await expect(page.locator('#smList .sml-hit')).toHaveCount(5);
 
     await page.getByRole('button', { name: '重置', exact: true }).tap();
-    await expect(range).toHaveText('20 – 80 ms');
-    await expect(lower).toHaveValue('20');
-    await expect(upper).toHaveValue('80');
+    await expect(range).toHaveText('全部延迟');
+    await expect(lower).toHaveValue('0');
+    await expect(upper).toHaveValue('301');
     await expect(page.locator('#smHitStats')).toContainText('命中 69 个节点');
     await expect(page.locator('#smGeo [data-region=SG]')).toHaveAttribute('data-hits', '9');
-    await expect(page.locator('#smList .sml-hit')).toHaveCount(69 * 3 - 5);
-    await expect(page.locator('[data-bucket="18"]')).toHaveAttribute('data-selected', '0');
+    await expect(page.locator('#smList .sml-hit')).toHaveCount(69 * 3);
+    await expect(page.locator('[data-bucket="18"]')).toHaveAttribute('data-selected', '5');
     await expect(page.locator('[data-bucket="13"]')).toHaveAttribute('data-selected', '5');
 
-    await drag(x(20), x(50));
-    await drag(x(65), x(75));
-    await expect(range).toHaveText('60 – 90 ms');
-    await drag(x(60), x(0));
-    await drag(x(90), x(301));
-    await expect(range).toHaveText('全部延迟');
-    // A full-width interval cannot pan; dragging its interior should narrow it.
     await drag(x(75), x(110));
     await expect(lower).toHaveValue('110');
     await expect(upper).toHaveValue('301');

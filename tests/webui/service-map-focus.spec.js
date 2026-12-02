@@ -17,7 +17,7 @@ for (const width of [390, 1280]) {
     const sg = page.locator('#smRegions [data-region=SG]');
     const jp = page.locator('#smRegions [data-region=JP]');
     const reset = page.getByRole('button', { name: '重置', exact: true });
-    await page.getByRole('slider', { name: '延迟上限' }).press('ArrowLeft');
+    await page.getByRole('slider', { name: '延迟上限' }).fill('79');
     await sg.focus();
     servers[0].custom = 'probe=31';
     await page.evaluate(() => fetchData());
@@ -107,8 +107,6 @@ test.describe('mobile service map', () => {
       { name:'singapore', location:'SG', online4:true, custom:'联通=8;移动=65;电信=120' },
       { name:'japan', location:'JP', online4:true, custom:'联通=failed;移动=65;电信=120' }
     ]);
-    await page.getByRole('slider', { name:'延迟下限' }).press('Home');
-    await page.getByRole('slider', { name:'延迟上限' }).press('End');
     const mapValues = page.locator('#smRegions [data-region=SG] .sm-reading');
     const unavailable = page.locator('#smRegions [data-region=JP] .sm-reading').first();
     await expect(mapValues).toHaveText(['8', '65', '120']);

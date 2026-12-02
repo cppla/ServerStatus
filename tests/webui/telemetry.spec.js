@@ -166,6 +166,8 @@ for (const width of [1280, 390]) {
       { name: 'offline', location: 'SG', online4: false, custom: 'normal=35' }
     ]);
     await page.getByRole('button', { name: '服务', exact: true }).click();
+    await expect(page.locator('#smHitStats')).toHaveText('命中 2 个节点 · 2 个地区');
+    await page.getByRole('slider', { name: '延迟下限' }).fill('1');
     await expect(page.locator('#smHitStats')).toHaveText('命中 1 个节点 · 1 个地区');
     const marker = page.locator('.smgeo-marker[data-region="SG"]');
     await expect(marker).toHaveAttribute('data-hits', '0');
@@ -412,6 +414,7 @@ test('service nodes with the same name and region use public host labels across 
     server('共享', 'SG', 'shared'), server('共享', 'SG', 'shared'), server('共享', 'SG', '')];
   await openWithStats(page, servers);
   await page.getByRole('button', { name: '服务', exact: true }).click();
+  await page.getByRole('slider', { name: '延迟上限' }).fill('80');
   const names = page.locator('#smList tbody .sml-name');
   await expect(names.locator('.sml-host')).toHaveCount(5);
   await expect(names.locator('.sml-host')).toHaveText(['shared · 配置 #4', 'shared · 配置 #5', '配置 #6', 's2', 'wlcb3']);
@@ -503,11 +506,8 @@ test('latency range endpoints include fast and slow successes in the histogram, 
   const bins = page.locator('[data-range-histogram] [data-bucket]');
   const median = page.locator('#smRegions [data-region="SG"] .sm-reading');
 
-  await expect(low).toHaveValue('20');
-  await expect(high).toHaveValue('80');
-  await expect(marker).toHaveAttribute('data-hits', '0');
-  await low.press('Home');
-  await high.press('End');
+  await expect(low).toHaveValue('0');
+  await expect(high).toHaveValue('301');
   const interval = page.locator('[data-range-value]');
   await expect(interval).toHaveText('全部延迟');
   await expect(values).toHaveText(['<1 ms', '1 ms', '300 ms', '301 ms', '423 ms']);
@@ -551,8 +551,10 @@ test('reported service targets drive columns, pooled region medians and latency 
   await page.getByRole('button', { name: '服务', exact: true }).click();
   await expect(page.locator('#smList .sml-col-label')).toHaveText(['节点', '地区', '电信', '联通', '移动']);
   await expect(page.locator('#smRegionHead span')).toHaveText(['地区', '命中', '电信', '联通', '移动']);
-  await expect(page.getByRole('slider', { name: '延迟下限' })).toHaveValue('20');
-  await expect(page.getByRole('slider', { name: '延迟上限' })).toHaveValue('80');
+  const low = page.getByRole('slider', { name: '延迟下限' });
+  const high = page.getByRole('slider', { name: '延迟上限' });
+  await low.fill('20');
+  await high.fill('80');
   await expect(page.locator('#smHitStats')).toHaveText('命中 2 个节点 · 1 个地区');
   await expect(page.locator('#smRegions [data-region="SG"] .sm-reading')).toHaveText(['51', '—', '50']);
   await expect(page.locator('#smList .sml-hit')).toHaveText(['50 ms', '51 ms']);
@@ -562,12 +564,12 @@ test('reported service targets drive columns, pooled region medians and latency 
   await expect(sg).toHaveAttribute('data-band', 'lime');
   await expect(us).toHaveAttribute('data-band', 'none');
 
-  await page.getByRole('slider', { name: '延迟下限' }).press('Home');
+  await low.press('Home');
   await expect(page.locator('#smList .sml-hit')).toHaveText(['10 ms', '11 ms', '50 ms', '51 ms']);
   await expect(sg).toHaveAttribute('data-color-ms', '30.5');
   await expect(sg).toHaveAttribute('data-band', 'green');
 
-  await page.getByRole('slider', { name: '延迟上限' }).press('End');
+  await high.press('End');
   await expect(page.locator('#smHitStats')).toHaveText('命中 3 个节点 · 2 个地区');
   await expect(page.locator('#smRegions [data-region="SG"] .sm-reading')).toHaveText(['30.5', '55.5', '75.5']);
   await expect(us).toHaveAttribute('data-color-ms', '200.5');
@@ -600,6 +602,7 @@ for (const width of [1280, 390]) {
     const clear = page.getByRole('button', { name: '清除新加坡筛选' });
     const names = page.locator('#smList tbody th');
     const update = () => page.evaluate(() => fetchData());
+    await page.getByRole('slider', { name: '延迟上限' }).fill('80');
     await marker.press('Enter');
     await expect(names).toHaveText(['Singapore node']);
 
@@ -652,6 +655,7 @@ test('an open map cluster follows new snapshots and returns focus when its regio
   const cluster = page.locator('#smGeo .smgeo-cluster');
   const dialog = page.getByRole('dialog', { name:'选择相邻地区' });
   const update = () => page.evaluate(() => fetchData());
+  await page.getByRole('slider', { name: '延迟上限' }).fill('80');
   await cluster.press('Enter');
   await expect(dialog.locator('[data-region]')).toHaveCount(2);
   await dialog.locator('[data-region="DE"]').focus();
