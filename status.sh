@@ -4,11 +4,10 @@ export PATH
 
 sh_ver="2.0.0"
 
-filepath=$(
+script_dir=$(
   cd "$(dirname "$0")" || exit
   pwd
 )
-file_1=$(echo -e "${filepath}" | awk -F "$0" '{print $1}')
 file="/usr/local/ServerStatus"
 web_file="/usr/local/ServerStatus/web"
 server_file="/usr/local/ServerStatus/server"
@@ -26,7 +25,6 @@ NAME="ServerStatus"
 Green_font_prefix="\033[32m" && Red_font_prefix="\033[31m" && Red_background_prefix="\033[41;37m" && Font_color_suffix="\033[0m"
 Info="${Green_font_prefix}[信息]${Font_color_suffix}"
 Error="${Red_font_prefix}[错误]${Font_color_suffix}"
-Tip="${Green_font_prefix}[注意]${Font_color_suffix}"
 
 #检查系统
 check_sys() {
@@ -66,13 +64,12 @@ Download_Server_Status_server() {
   [[ ! -d "/tmp/ServerStatus-main" ]] && echo -e "${Error} ServerStatus 服务端解压失败 !" && exit 1
   cd "/tmp/ServerStatus-main/server" || exit 1
   go build -trimpath -ldflags="-s -w -X main.version=${sh_ver}" -o /tmp/serverstatus .
-  [[ ! -x "/tmp/serverstatus" ]] && echo -e "${Error} ServerStatus Go 服务端编译失败，请确认 Go 版本满足 go.mod !" && cd "${file_1}" && rm -rf "/tmp/ServerStatus-main" && exit 1
-  cd "${file_1}" || exit 1
-  mkdir -p "${server_file}" "${web_file}/json" "${plugin_file}"
+  [[ ! -x "/tmp/serverstatus" ]] && echo -e "${Error} ServerStatus Go 服务端编译失败，请确认 Go 版本满足 go.mod !" && cd "${script_dir}" && rm -rf "/tmp/ServerStatus-main" && exit 1
+  cd "${script_dir}" || exit 1
+  mkdir -p "${server_file}" "${web_file}/json"
   install -m 0755 /tmp/serverstatus "${server_file}/serverstatus"
   [[ ! -e "${server_conf}" ]] && install -m 0644 "/tmp/ServerStatus-main/server/config.json" "${server_conf}"
   cp -a "/tmp/ServerStatus-main/web/." "${web_file}/"
-  cp -a "/tmp/ServerStatus-main/plugin/." "${plugin_file}/"
   rm -f /tmp/serverstatus
   rm -rf "/tmp/ServerStatus-main"
   [[ ! -x "${server_file}/serverstatus" ]] && echo -e "${Error} ServerStatus Go 服务端安装失败 !" && exit 1
@@ -95,14 +92,6 @@ Download_Server_Status_Service() {
       }
     systemctl enable "status-${mode}.service"
   echo -e "${Info} $NAME ${service_note}服务管理脚本下载完成 !"
-}
-
-Service_Server_Status_server() {
-  Download_Server_Status_Service "server"
-}
-
-Service_Server_Status_client() {
-  Download_Server_Status_Service "client"
 }
 
 Installation_dependency() {
@@ -187,18 +176,9 @@ Read_config_server() {
 }
 
 Set_server() {
-  mode=$1
-  [[ -z ${mode} ]] && mode="server"
-  if [[ ${mode} == "server" ]]; then
-    echo -e "请输入 $NAME 服务端中网站要设置的 域名[server]
-默认为本机IP为域名，例如输入: toyoo.pw ，如果要使用本机IP，请留空直接回车"
-    read -erp "(默认: 本机IP):" server_s
-    [[ -z "$server_s" ]] && server_s=""
-  else
-    echo -e "请输入 $NAME 服务端的 IP/域名[server]，请注意，如果你的域名使用了CDN，请直接填写IP"
-    read -erp "(默认: 127.0.0.1):" server_s
-    [[ -z "$server_s" ]] && server_s="127.0.0.1"
-  fi
+  echo -e "请输入 $NAME 服务端的 IP/域名[server]，请注意，如果你的域名使用了CDN，请直接填写IP"
+  read -erp "(默认: 127.0.0.1):" server_s
+  [[ -z "$server_s" ]] && server_s="127.0.0.1"
 
   echo && echo "	================================================"
   echo -e "	IP/域名[server]: ${Red_background_prefix} ${server_s} ${Font_color_suffix}"
@@ -321,7 +301,7 @@ Set_config_server() {
 }
 
 Set_config_client() {
-  Set_server "client"
+  Set_server
   Set_server_port
   Set_username "client"
   Set_password "client"
@@ -574,27 +554,6 @@ Modify_ServerStatus_server_all() {
   fi
 }
 
-Modify_ServerStatus_server_disabled() {
-  List_ServerStatus_server
-  echo -e "请输入要修改的节点用户名"
-  read -erp "(默认: 取消):" manually_username
-  [[ -z "${manually_username}" ]] && echo -e "已取消..." && exit 1
-  Set_username_num=$(cat -n ${server_conf} | grep '"username": "'"${manually_username}"'"' | awk '{print $1}')
-  if [[ -n ${Set_username_num} ]]; then
-    Set_disabled_num_a=$((Set_username_num + 6))
-    Set_disabled_num_a_text=$(sed -n "${Set_disabled_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    if [[ ${Set_disabled_num_a_text} == "false" ]]; then
-      disabled_s="true"
-    else
-      disabled_s="false"
-    fi
-    sed -i "${Set_disabled_num_a}"'s/"disabled": '"${Set_disabled_num_a_text}"'/"disabled": '"${disabled_s}"'/g' ${server_conf}
-    echo -e "${Info} 修改成功 [ 原禁用状态: ${Set_disabled_num_a_text}, 新禁用状态: ${disabled_s} ]"
-  else
-    echo -e "${Error} 请输入正确的节点用户名 !" && exit 1
-  fi
-}
-
 Set_ServerStatus_client() {
   check_installed_client_status
   Set_config_client
@@ -613,10 +572,8 @@ Modify_config_client() {
 Install_jq() {
   [[ ${mirror_num} == 2 ]] && {
     github_link="https://hub.fastgit.org"
-    raw_link="https://raw.fastgit.org"
   } || {
     github_link="https://github.com"
-    raw_link="https://raw.githubusercontent.com"
   }
   if [[ ! -e ${jq_file} ]]; then
     if [[ ${bit} == "x86_64" ]]; then
@@ -651,7 +608,7 @@ Install_ServerStatus_server() {
   Download_Server_Status_server
 	Install_jq
   echo -e "${Info} 开始下载/安装 服务脚本..."
-  Service_Server_Status_server
+  Download_Server_Status_Service "server"
   echo -e "${Info} 开始写入 配置文件..."
   Write_server_config
   Write_server_config_conf
@@ -671,7 +628,7 @@ Install_ServerStatus_client() {
   echo -e "${Info} 开始下载/安装..."
   Download_Server_Status_client
   echo -e "${Info} 开始下载/安装 服务脚本..."
-  Service_Server_Status_client
+  Download_Server_Status_Service "client"
   echo -e "${Info} 开始写入 配置..."
   Read_config_client
   Modify_config_client
@@ -684,7 +641,7 @@ Update_ServerStatus_server() {
   systemctl stop status-server 2>/dev/null || true
   Download_Server_Status_server
   rm -f "${service}/status-server.service"
-  Service_Server_Status_server
+  Download_Server_Status_Service "server"
   Start_ServerStatus_server
 }
 
@@ -700,7 +657,7 @@ Update_ServerStatus_client() {
   Read_config_client
   Modify_config_client
   rm -rf  ${service}/status-client.service
-  Service_Server_Status_client
+  Download_Server_Status_Service "client"
   Start_ServerStatus_client
 }
 
@@ -856,11 +813,11 @@ Update_Shell() {
   [[ -z ${sh_new_ver} ]] && echo -e "${Error} 无法链接到 Github !" && exit 0
   if  [[ -e "${service}/status-client.service" ]]; then
     rm -rf ${service}/status-client.service
-    Service_Server_Status_client
+    Download_Server_Status_Service "client"
   fi
   if  [[ -e "${service}/status-server.service" ]]; then
     rm -rf ${service}/status-server.service
-    Service_Server_Status_server
+    Download_Server_Status_Service "server"
   fi
   wget -N --no-check-certificate "${github_prefix}/status.sh"
   echo -e "脚本已更新为最新版本[ ${sh_new_ver} ] !(注意：因为更新方式为直接覆盖当前运行的脚本，所以可能下面会提示一些报错，无视即可)" && exit 0

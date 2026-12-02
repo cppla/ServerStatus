@@ -784,7 +784,6 @@
       record.previewNames = names.join('、') || (hits === 0 ? '当前范围内没有命中节点' : '节点名称未上报');
       record.remainder = names.length ? hits - names.length : 0;
       marker.dataset.hits = String(hits);
-      marker.dataset.total = String(total);
       marker.setAttribute('aria-disabled',String(!record.selectable));
       marker.setAttribute('tabindex',record.selectable ? '0' : '-1');
       marker.setAttribute('aria-pressed',String(selected));
@@ -811,5 +810,5 @@
     positionMarkers(view, focusedIds);
     syncTooltip(view);
   }
-  window.serviceGeo = {draw, region, regionCode, regionCodes: Object.keys(regions)};
+  window.serviceGeo = {draw, region, regionCode};
 })();

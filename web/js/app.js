@@ -20,13 +20,11 @@ const S = {
   loadHist: {},
   openDetailKey: null,
   activeTab: 'servers',
-  layoutCompact: null,
   osOptionsSignature: '',
   suppressStatsReloadUntil: 0,
   filters: { query: '', status: 'all', os: 'all', ...initialSortPreference },
   admin: {
     token: localStorage.getItem('serverstatusAdminToken') || '',
-    enabled: false,
     connected: false,
     config: null,
     revision: '',
@@ -250,7 +248,7 @@ async function fetchData(){
     S.updated = Number(data.updated || 0);
     const occurrences = new Map();
     const previousKeys = new Set(S.servers.map(server => server._key));
-    S.servers = (data.servers || []).map((server, index) => {
+    S.servers = (data.servers || []).map(server => {
       // Servers may retain numeric placeholders for older API consumers.
       if(Array.isArray(server.missing_metrics)){
         for(const field of server.missing_metrics) delete server[field];
@@ -258,7 +256,6 @@ async function fetchData(){
       const key = snapshotNodeKey(server, occurrences);
       previousKeys.delete(key);
       server._key = key;
-      server._order = index;
       if(!S.hist[key]) S.hist[key] = { cu: [], ct: [], cm: [] };
       if(!S.loadHist[key]) S.loadHist[key] = { l1: [], l5: [], l15: [] };
       const live = server.online4 || server.online6 ? server : {};
@@ -300,7 +297,7 @@ function pushHistory(arr, value){
 function visibleServers(){
   const q = S.filters.query.trim().toLowerCase();
   const queryRegion = q && window.serviceGeo.regionCode(q);
-  let rows = S.servers.filter(server => {
+  const rows = S.servers.filter(server => {
     const m = metrics(server);
     if(S.filters.status === 'online' && !m.online) return false;
     if(S.filters.status === 'offline' && m.online) return false;
@@ -313,6 +310,7 @@ function visibleServers(){
       .some(v => String(v || '').toLowerCase().includes(q));
   });
   const dir = S.filters.dir === 'asc' ? 1 : -1;
+  if(S.filters.sort === 'config') return dir === 1 ? rows : rows.reverse();
   const value = server => {
     const m = metrics(server);
     switch(S.filters.sort){
@@ -324,7 +322,6 @@ function visibleServers(){
       case 'hdd': return m.hddPct;
       case 'traffic': return m.traffic;
       case 'loss': return m.loss;
-      default: return num(server._order);
     }
   };
   rows.sort((a, b) => {
@@ -345,16 +342,15 @@ function render(){
 }
 
 function renderActivePanel(){
+  if(S.activeTab === 'servers') return renderServersView();
   normalizeServersToolbarState();
-  if(S.activeTab === 'servers') renderServersView();
-  else if(S.activeTab === 'monitors') renderMonitorsView();
+  if(S.activeTab === 'monitors') window.serviceMapPage.update(S.servers, S.monitorTargets);
   else if(S.activeTab === 'ssl') renderSSLView();
 }
 
 function renderServersView(){
   const focusedKey = document.activeElement.closest('button.node-name')?.closest('[data-key]')?.dataset.key;
   const compact = isCompactLayout();
-  S.layoutCompact = compact;
   normalizeServersToolbarState();
   renderOsOptions();
   syncMobileFilterSummary();
@@ -368,14 +364,8 @@ function renderServersView(){
   if(focusedKey) focusServerNode(focusedKey, true);
 }
 
-function renderMonitorsView(){
-  S.layoutCompact = isCompactLayout();
-  window.serviceMapPage.update(S.servers, S.monitorTargets);
-}
-
 function renderSSLView(){
   const compact = isCompactLayout();
-  S.layoutCompact = compact;
   clearHTML(compact ? 'sslBody' : 'sslCards');
   renderCertificates(compact);
 }
@@ -496,7 +486,7 @@ function virtPill(type){
 }
 function trafficCaps(m, small){
   const heavy = m.traffic >= 1000 * 1000 * 1000 * 1000;
-  return `<span class="caps-traffic duo ${heavy ? 'heavy' : 'normal'}${small ? ' sm' : ''}" title="本月下行 | 上行"><span class="half in">${humanMinMBFromB(m.monthIn)}</span><span class="half out">${humanMinMBFromB(m.monthOut)}</span></span>`;
+  return `<span class="caps-traffic ${heavy ? 'heavy' : 'normal'}${small ? ' sm' : ''}" title="本月下行 | 上行"><span class="half in">${humanMinMBFromB(m.monthIn)}</span><span class="half out">${humanMinMBFromB(m.monthOut)}</span></span>`;
 }
 function loadCellHTML(s){
   const load = hasReading(s.load_1) ? s.load_1.toFixed(2) : '—';
@@ -863,7 +853,6 @@ function drawLineChart(id, series, emptyText, unit = ''){
   const W = canvas.clientWidth || canvas.width;
   const H = canvas.height;
   canvas.width = W;
-  ctx.clearRect(0,0,W,H);
   const all = series.flatMap(s => s.data).filter(v => Number.isFinite(v));
   if(all.length < 2){
     ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--text-dim') || '#7a899d';
@@ -1041,9 +1030,8 @@ async function ensureAdminChecked(){
     if(!S.admin.connected){
       const health = await api('/api/health', { auth:false });
       if(version !== configReadVersion) return;
-      S.admin.enabled = !!health.enabled;
       setAdminStatus(health.enabled ? '管理 API 已启用，输入 token 后可编辑配置。' : '管理 API 未启用：请在容器环境变量设置 ADMIN_TOKEN。', health.enabled ? '' : 'err');
-      if(!S.admin.enabled || !S.admin.token) return;
+      if(!health.enabled || !S.admin.token) return;
     }
     await loadConfig(true);
   }catch(err){
@@ -1452,12 +1440,8 @@ $('detailModal').addEventListener('keydown', e => {
   }
 });
 $('detailModal').addEventListener('click', e => { if(e.target.id === 'detailModal') closeDetail(); });
+compactLayoutQuery.addEventListener('change', renderActivePanel);
 window.addEventListener('resize', debounce(() => {
-  const compact = isCompactLayout();
-  if(S.layoutCompact !== compact){
-    S.layoutCompact = compact;
-    renderActivePanel();
-  }
   if(S.openDetailKey) refreshDetail();
 }, 120));
 

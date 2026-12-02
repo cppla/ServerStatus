@@ -38,14 +38,12 @@ type NodeState struct {
 	Connected    bool
 	Connection   net.Conn
 	ConnectionID uint64
-	Family       int
 	Online4      bool
 	Online6      bool
 	Stats        AgentStats
 	HasUpdate    bool
 	TrafficIn    trafficCounter
 	TrafficOut   trafficCounter
-	LastUpdate   time.Time
 	AlarmLast    map[string]time.Time
 	OfflineDue   time.Time
 	Pong         bool
@@ -89,8 +87,6 @@ func NewApp(opts Options) (*App, error) {
 		startedAt: time.Now(),
 		ctx:       ctx,
 		cancel:    cancel,
-		nodes:     make(map[string]*NodeState),
-		certs:     make(map[string]*CertState),
 		logger:    log.New(os.Stdout, "serverstatus ", log.LstdFlags|log.Lmicroseconds),
 	}
 	app.applyValidatedConfig(doc, runtime, false)
@@ -141,22 +137,6 @@ func (a *App) versionedConfig() configSnapshot {
 	}
 	generation := a.generation.Load()
 	return configSnapshot{clone, a.configRevision(generation), generation}
-}
-
-func (a *App) RuntimeSnapshot() RuntimeConfig {
-	a.configMu.RLock()
-	defer a.configMu.RUnlock()
-	result := a.runtime
-	result.Servers = append([]ServerConfig(nil), a.runtime.Servers...)
-	result.Monitors = append([]MonitorConfig(nil), a.runtime.Monitors...)
-	result.SSLCerts = append([]SSLCertConfig(nil), a.runtime.SSLCerts...)
-	result.Watchdogs = append([]CompiledWatchdog(nil), a.runtime.Watchdogs...)
-	return result
-}
-
-func (a *App) ReplaceConfig(input ConfigDocument) (ConfigDocument, *APIError) {
-	state, err := a.replaceConfig(input, "")
-	return state.document, err
 }
 
 func (a *App) replaceConfig(input ConfigDocument, revision string) (configSnapshot, *APIError) {
@@ -238,15 +218,6 @@ func (a *App) applyValidatedConfig(doc ConfigDocument, runtime RuntimeConfig, di
 		}
 		if old != nil && sameServerIdentity(old.Config, server) {
 			node.Stats = old.Stats
-			node.HasUpdate = old.HasUpdate
-			if !disconnect {
-				node.Connected = old.Connected
-				node.Connection = old.Connection
-				node.ConnectionID = old.ConnectionID
-				node.Family = old.Family
-				node.Online4 = old.Online4
-				node.Online6 = old.Online6
-			}
 		}
 		newNodes[server.Username] = node
 	}
@@ -270,8 +241,6 @@ func (a *App) applyValidatedConfig(doc ConfigDocument, runtime RuntimeConfig, di
 			_, _ = conn.Write([]byte("Server reloading...\n"))
 			_ = conn.Close()
 		}
-	}
-	if disconnect {
 		a.reloadPending.Store(true)
 		if err := a.PersistStats(); err != nil {
 			a.logger.Printf("write stats after config change: %v", err)
@@ -538,7 +507,7 @@ func legacyTrafficCounter(saved map[string]any, direction, legacyPeriod string) 
 	if !hasBaseline && !hasReading {
 		return trafficCounter{}
 	}
-	b := trafficCounter{Last: max64(0, baseline), Period: period, LegacySource: "baseline"}
+	b := trafficCounter{Last: max(0, baseline), Period: period, LegacySource: "baseline"}
 	if hasReading {
 		b.LegacySource = "reading"
 		b.Last = reading
@@ -546,7 +515,7 @@ func legacyTrafficCounter(saved map[string]any, direction, legacyPeriod string) 
 			if baseline < reading-math.MaxInt64 {
 				b.Used = math.MaxInt64
 			} else {
-				b.Used = max64(0, reading-baseline)
+				b.Used = max(0, reading-baseline)
 			}
 		}
 	}
@@ -679,10 +648,6 @@ func snapshotInt64(value any) (int64, bool) {
 	}
 }
 
-func (a *App) ResetTraffic(username string) (map[string]any, *APIError) {
-	return a.resetTraffic(username, "")
-}
-
 func (a *App) resetTraffic(username, expectedRevision string) (map[string]any, *APIError) {
 	a.mutationMu.Lock()
 	defer a.mutationMu.Unlock()
@@ -736,11 +701,4 @@ func (a *App) resetTraffic(username, expectedRevision string) (map[string]any, *
 			"month_in_before": monthIn, "month_out_before": monthOut,
 		},
 	}, nil
-}
-
-func max64(left, right int64) int64 {
-	if left > right {
-		return left
-	}
-	return right
 }

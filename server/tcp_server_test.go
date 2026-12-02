@@ -126,7 +126,7 @@ func TestAgentProtocolAndTrafficState(t *testing.T) {
 	if current["last_network_in"] != int64(0) || current["last_network_out"] != int64(2_000_000) {
 		t.Fatalf("explicit zero and omitted counters were not distinguished: %#v", current)
 	}
-	result, apiErr := app.ResetTraffic("s01")
+	result, apiErr := app.resetTraffic("s01", "")
 	if apiErr != nil {
 		t.Fatal(apiErr)
 	}
@@ -142,7 +142,7 @@ func TestAgentProtocolAndTrafficState(t *testing.T) {
 	if !slices.Contains(missing, "tcp_count") || !slices.Contains(missing, "ping_10010") {
 		t.Fatalf("omitted metrics carried over from the previous update: %v", missing)
 	}
-	result, apiErr = app.ResetTraffic("s01")
+	result, apiErr = app.resetTraffic("s01", "")
 	if apiErr != nil {
 		t.Fatal(apiErr)
 	}
@@ -189,7 +189,7 @@ func TestAgentProtocolAndTrafficState(t *testing.T) {
 	generation := app.generation.Load()
 	response := performRequest(app.router(), http.MethodPost, "/api/reload", "", "test-token")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"field":"host"`) ||
-		app.generation.Load() != generation || app.RuntimeSnapshot().Monitors[0].Name != "example" {
+		app.generation.Load() != generation || app.runtime.Monitors[0].Name != "example" {
 		t.Fatalf("invalid hot reload: status=%d, body=%s", response.Code, response.Body)
 	}
 	if _, err := fmt.Fprintln(connection, `update {"cpu":17}`); err != nil {

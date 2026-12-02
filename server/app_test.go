@@ -157,7 +157,7 @@ func TestTrafficPeriodSurvivesMissingFirstReport(t *testing.T) {
 				time.Sleep(time.Minute)
 				report(960, 2030)
 				check(boundary.Format(time.DateOnly), 900, 1900)
-				if _, err := app.ResetTraffic("s01"); err != nil {
+				if _, err := app.resetTraffic("s01", ""); err != nil {
 					t.Fatal(err)
 				}
 				if err := app.ReloadConfig(); err != nil {
@@ -222,7 +222,7 @@ func TestTrafficUsageSurvivesCounterResetOfflineAndRestart(t *testing.T) {
 	id = connect()
 	report(20, 50, 4) // Confirmed host reboot also accounts for the post-boot readings.
 	check(20, 50, 1120, 2150)
-	result, apiErr := app.ResetTraffic("s01")
+	result, apiErr := app.resetTraffic("s01", "")
 	if apiErr != nil {
 		t.Fatal(apiErr)
 	}
@@ -247,7 +247,7 @@ func TestDisabledTrafficSurvivesRestart(t *testing.T) {
 	app.updateAgent("s01", id, AgentStats{NetworkIn: 1100})
 	server := doc["servers"].([]any)[0].(map[string]any)
 	server["disabled"] = true
-	if _, err := app.ReplaceConfig(doc); err != nil {
+	if _, err := app.replaceConfig(doc, ""); err != nil {
 		t.Fatal(err)
 	}
 	app.Close()
@@ -260,7 +260,7 @@ func TestDisabledTrafficSurvivesRestart(t *testing.T) {
 		t.Fatal("disabled node was shown or scheduled for offline notification")
 	}
 	server["disabled"] = false
-	if _, err := restarted.ReplaceConfig(doc); err != nil {
+	if _, err := restarted.replaceConfig(doc, ""); err != nil {
 		t.Fatal(err)
 	}
 	id, _, err = restarted.connectAgent("s01", "secret", nil, 4)
@@ -366,7 +366,7 @@ func TestPublicNodeIDsSurviveReorderingAndRestart(t *testing.T) {
 		}
 	}
 	doc["servers"] = []any{second, first}
-	if _, err := app.ReplaceConfig(doc); err != nil {
+	if _, err := app.replaceConfig(doc, ""); err != nil {
 		t.Fatal(err)
 	}
 	if reordered := ids(app); reordered[0] != before[1] || reordered[1] != before[0] {
@@ -381,11 +381,11 @@ func TestPublicNodeIDsSurviveReorderingAndRestart(t *testing.T) {
 		t.Fatal("persisted IDs were not restored")
 	}
 	doc["servers"] = []any{first}
-	if _, err := restarted.ReplaceConfig(doc); err != nil {
+	if _, err := restarted.replaceConfig(doc, ""); err != nil {
 		t.Fatal(err)
 	}
 	doc["servers"] = []any{first, second}
-	if _, err := restarted.ReplaceConfig(doc); err != nil {
+	if _, err := restarted.replaceConfig(doc, ""); err != nil {
 		t.Fatal(err)
 	}
 	if recreated := ids(restarted); recreated[1] == before[1] || recreated[0] != before[0] {
@@ -654,7 +654,7 @@ func TestResetTrafficPersistsImmediately(t *testing.T) {
 	app.nodeMu.Unlock()
 	app.updateAgent("s01", 7, AgentStats{NetworkIn: 1234, NetworkOut: 5678})
 
-	if _, apiErr := app.ResetTraffic("s01"); apiErr != nil {
+	if _, apiErr := app.resetTraffic("s01", ""); apiErr != nil {
 		t.Fatal(apiErr)
 	}
 	persisted := readPersistedServer(t, app)

@@ -24,7 +24,6 @@ func compileWatchdog(rule WatchdogConfig) (CompiledWatchdog, error) {
 	return CompiledWatchdog{
 		WatchdogConfig: rule,
 		Key:            fmt.Sprintf("%x", sha256.Sum256(identity)),
-		Normalized:     normalized,
 		Program:        program,
 	}, nil
 }
@@ -168,7 +167,6 @@ func (a *App) evaluateWatchdogs(username string, offline bool) {
 		}
 	}
 	for _, alert := range pending {
-		alert := alert
 		go func() {
 			message := fmt.Sprintf("【告警名称】 %s \n\n【告警时间】 %s  \n\n【用户名】 %s \n\n【节点名】 %s \n\n【虚拟化】 %s \n\n【主机名】 %s \n\n【位  置】 %s",
 				alert.rule.Name, now.Format("2006-01-02 15:04:05"), alert.node.Username, alert.node.Name, alert.node.Type, alert.node.Host, alert.node.Location)
@@ -234,7 +232,7 @@ func watchdogEnvironment(config ServerConfig, stats AgentStats, online4, online6
 		TCPCount: float64(stats.TCPCount), UDPCount: float64(stats.UDPCount),
 		ProcessCount: float64(stats.ProcessCount), ThreadCount: float64(stats.ThreadCount),
 		NetworkRX: float64(stats.NetworkRX), NetworkTX: float64(stats.NetworkTX),
-		NetworkIn: float64(max64(0, stats.NetworkIn)), NetworkOut: float64(max64(0, stats.NetworkOut)),
+		NetworkIn: float64(max(0, stats.NetworkIn)), NetworkOut: float64(max(0, stats.NetworkOut)),
 		LastNetworkIn: float64(lastNetworkIn), LastNetworkOut: float64(lastNetworkOut),
 		MonthNetworkIn: float64(stats.NetworkIn - lastNetworkIn), MonthNetworkOut: float64(stats.NetworkOut - lastNetworkOut),
 		MemoryTotal: float64(stats.MemoryTotal), MemoryUsed: float64(stats.MemoryUsed),

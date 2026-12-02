@@ -265,7 +265,6 @@ func (a *App) connectAgent(username, password string, conn net.Conn, family int)
 	node.Connection = conn
 	node.ConnectionID = id
 	node.OfflineDue = time.Time{}
-	node.Family = family
 	node.HasUpdate = false
 	node.Pong = false
 	node.Online4 = family == 4
@@ -307,10 +306,10 @@ func (a *App) updateAgent(username string, connectionID uint64, update AgentStat
 	}
 	node.Stats = update
 	node.HasUpdate = true
-	node.LastUpdate = time.Now()
-	period := trafficPeriodStart(node.LastUpdate, node.Config.MonthStart)
-	node.TrafficIn.update(update.NetworkIn, update.Uptime, period, node.LastUpdate, in)
-	node.TrafficOut.update(update.NetworkOut, update.Uptime, period, node.LastUpdate, out)
+	now := time.Now()
+	period := trafficPeriodStart(now, node.Config.MonthStart)
+	node.TrafficIn.update(update.NetworkIn, update.Uptime, period, now, in)
+	node.TrafficOut.update(update.NetworkOut, update.Uptime, period, now, out)
 	if update.TrafficUnavailable {
 		node.TrafficIn.Unavailable, node.TrafficOut.Unavailable = true, true
 	}

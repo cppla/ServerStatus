@@ -104,7 +104,7 @@ func TestHTTPAPIAndStaticUI(t *testing.T) {
 	if response.Code != 200 || !strings.Contains(response.Body.String(), "numeric-updated") {
 		t.Fatalf("delete numeric server: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if app.RuntimeSnapshot().Servers[0].Username != "s01" {
+	if app.runtime.Servers[0].Username != "s01" {
 		t.Fatal("numeric username operation modified the server at numeric index")
 	}
 

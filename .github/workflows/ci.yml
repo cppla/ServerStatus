@@ -37,7 +37,8 @@ jobs:
           python3 -m py_compile clients/client-linux.py clients/client-psutil.py
           python3 -m unittest discover -s clients -p 'test_*.py'
           sh -n clients/entrypoint.sh
-          sh -n tests/run-webui-server.sh tests/docker-smoke.sh
+          sh -n tests/run-webui-server.sh
+          sh -n tests/docker-smoke.sh
           bash -n status.sh
           node --check web/js/app.js
           node --check tests/webui/webui.spec.js

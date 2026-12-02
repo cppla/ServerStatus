@@ -23,7 +23,7 @@ func TestNormalizeConfigPreservesCompatibility(t *testing.T) {
 	if apiErr != nil {
 		t.Fatal(apiErr)
 	}
-	if len(runtime.Watchdogs) != 2 || runtime.Watchdogs[0].Normalized != "cpu>90&&load_1>5&&username!='s01'" {
+	if len(runtime.Watchdogs) != 2 || runtime.Watchdogs[0].Program.Source().String() != "cpu>90&&load_1>5&&username!='s01'" {
 		t.Fatalf("legacy rules were not normalized: %#v", runtime.Watchdogs)
 	}
 	server := normalized["servers"].([]any)[0].(map[string]any)

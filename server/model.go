@@ -55,9 +55,8 @@ type WatchdogConfig struct {
 
 type CompiledWatchdog struct {
 	WatchdogConfig
-	Key        string
-	Normalized string
-	Program    *vm.Program
+	Key     string
+	Program *vm.Program
 }
 
 type RuntimeConfig struct {

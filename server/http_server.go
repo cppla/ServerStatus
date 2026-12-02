@@ -74,8 +74,7 @@ func (a *App) router() *gin.Engine {
 		c.JSON(http.StatusOK, gin.H{"ok": true, "reloaded": true, "pid": os.Getpid(), "generation": state.generation, "config": state.document, "revision": state.revision})
 	})
 
-	for _, collection := range []string{"servers", "monitors", "sslcerts", "watchdog"} {
-		key := collection
+	for _, key := range []string{"servers", "monitors", "sslcerts", "watchdog"} {
 		api.GET("/"+key, func(c *gin.Context) { a.getCollectionHandler(c, key) })
 		api.POST("/"+key, func(c *gin.Context) { a.createCollectionHandler(c, key) })
 		api.PUT("/"+key+"/:id", func(c *gin.Context) { a.updateCollectionHandler(c, key) })

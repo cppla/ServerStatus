@@ -29,16 +29,11 @@ func readConfig(path string) (ConfigDocument, RuntimeConfig, error) {
 }
 
 func marshalIndented(value any) ([]byte, error) {
-	data, err := jsonMarshalIndent(value)
+	data, err := json.MarshalIndent(value, "", "\t")
 	if err != nil {
 		return nil, err
 	}
 	return append(data, '\n'), nil
-}
-
-// jsonMarshalIndent is a variable so file-writing failure paths can be tested.
-var jsonMarshalIndent = func(value any) ([]byte, error) {
-	return json.MarshalIndent(value, "", "\t")
 }
 
 func writeConfig(path string, doc ConfigDocument) error {

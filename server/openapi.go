@@ -42,9 +42,6 @@ func openAPISpec() map[string]any {
 		spec := collectionSpecs[key]
 		schemaName := map[string]string{"servers": "Server", "monitors": "Monitor", "sslcerts": "SSLCert", "watchdog": "Watchdog"}[key]
 		operationBase := strings.TrimSuffix(key, "s")
-		if key == "sslcerts" {
-			operationBase = "sslcert"
-		}
 		paths["/api/"+key] = map[string]any{
 			"get":  protectedOperation("list"+titleWord(key), "查询 "+key, nil, collectionResponse(key, schemaName, "配置集合")),
 			"post": withParameters(protectedOperation("create"+titleWord(operationBase), "新增 "+spec.itemName, requestBody(schemaName), itemResponse("201", spec.itemName, schemaName, "创建结果")), configRevisionHeader),

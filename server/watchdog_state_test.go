@@ -44,7 +44,7 @@ func TestOfflineWatchdogGraceSurvivesReload(t *testing.T) {
 					if scenario == "disabled" {
 						doc["servers"].([]any)[0].(map[string]any)["disabled"] = true
 					}
-					if _, err := a.ReplaceConfig(doc); err != nil {
+					if _, err := a.replaceConfig(doc, ""); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -113,7 +113,7 @@ func TestWatchdogCooldownSurvivesReorderAndRestart(t *testing.T) {
 		t.Fatalf("notification was delivered without its durable cooldown: %v", err)
 	}
 	doc["watchdog"] = []any{never, cpu}
-	if _, err := a.ReplaceConfig(doc); err != nil {
+	if _, err := a.replaceConfig(doc, ""); err != nil {
 		t.Fatal(err)
 	}
 	report()
@@ -133,7 +133,7 @@ func TestWatchdogCooldownSurvivesReorderAndRestart(t *testing.T) {
 		t.Fatal("restart lost a previously sent notification's cooldown")
 	}
 	cpu["rule"] = "cpu>60"
-	if _, err := a.ReplaceConfig(doc); err != nil {
+	if _, err := a.replaceConfig(doc, ""); err != nil {
 		t.Fatal(err)
 	}
 	report()
@@ -169,7 +169,7 @@ func TestWatchdogCooldownSurvivesAddingAndRemovingSimilarRule(t *testing.T) {
 	first := a.nodes["s01"].AlarmLast[key]
 	for _, additions := range [][]any{{rule(60), rule(3600)}, {rule(3600)}, {rule(900)}} {
 		doc["watchdog"] = additions
-		if _, err := a.ReplaceConfig(doc); err != nil {
+		if _, err := a.replaceConfig(doc, ""); err != nil {
 			t.Fatal(err)
 		}
 		report()

@@ -107,7 +107,6 @@ func (a *App) runDueSSLChecks() {
 	}
 	a.certMu.Unlock()
 	for _, check := range due {
-		check := check
 		go a.executeSSLCheck(check.key, check.state)
 	}
 }

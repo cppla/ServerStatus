@@ -208,14 +208,15 @@ window.serviceMapPage = (() => {
   }
 
   function update(servers, configuredTargets = []) {
-    const signature = JSON.stringify([configuredTargets, servers.map(s => [s._key, s.location, s.name, s.host, !!(s.online4 || s.online6), monitorReadings(s)])]);
+    const reports = servers.map(monitorReadings);
+    const signature = JSON.stringify([configuredTargets, servers.map((s, i) => [s._key, s.location, s.name, s.host, !!(s.online4 || s.online6), reports[i]])]);
     if (signature === frameSignature) return;
     const seen = new Set(configuredTargets);
     rows = servers.map((s, index) => {
       const [regionId, regionName] = window.serviceGeo.region(s.location);
       const online = Boolean(s.online4 || s.online6);
       const readings = Object.create(null);
-      for (const [name, value] of monitorReadings(s)) {
+      for (const [name, value] of reports[index]) {
         seen.add(name);
         readings[name] = online ? (monitorResult(value) || { ms: null, label: '未上报' }) : { ms: null, label: '离线' };
       }

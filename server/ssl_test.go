@@ -64,7 +64,7 @@ func TestSSLFailureAndRecovery(t *testing.T) {
 		return nil, nil
 	})
 	app := newTestApp(t, doc)
-	config := app.RuntimeSnapshot().SSLCerts[0]
+	config := app.runtime.SSLCerts[0]
 	key := certKey(config)
 	app.runDueSSLChecks()
 	state := waitForSSLCheck(t, app, config, time.Time{})
@@ -114,7 +114,7 @@ func TestSSLConfigReloadRechecks(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			_, doc := sslTestServer(t, nil)
 			app := newTestApp(t, doc)
-			config := app.RuntimeSnapshot().SSLCerts[0]
+			config := app.runtime.SSLCerts[0]
 			key := certKey(config)
 			app.runDueSSLChecks()
 			before := waitForSSLCheck(t, app, config, time.Time{})
@@ -138,7 +138,7 @@ func TestSSLConfigReloadRechecks(t *testing.T) {
 				} else {
 					cert["callback"] = "http://127.0.0.1:1/?message="
 				}
-				if _, apiErr := app.ReplaceConfig(updated); apiErr != nil {
+				if _, apiErr := app.replaceConfig(updated, ""); apiErr != nil {
 					t.Fatal(apiErr)
 				}
 			}
@@ -182,7 +182,7 @@ func TestSSLDiscardInFlightResultAfterConfigChange(t *testing.T) {
 			t.Cleanup(unblockOld)
 			t.Cleanup(unblockNew)
 			app := newTestApp(t, doc)
-			config := app.RuntimeSnapshot().SSLCerts[0]
+			config := app.runtime.SSLCerts[0]
 			key := certKey(config)
 			app.certMu.Lock()
 			oldState := app.certs[key]
@@ -209,10 +209,10 @@ func TestSSLDiscardInFlightResultAfterConfigChange(t *testing.T) {
 			} else {
 				withoutCert := app.ConfigSnapshot()
 				withoutCert["sslcerts"] = []any{}
-				if _, apiErr := app.ReplaceConfig(withoutCert); apiErr != nil {
+				if _, apiErr := app.replaceConfig(withoutCert, ""); apiErr != nil {
 					t.Fatal(apiErr)
 				}
-				if _, apiErr := app.ReplaceConfig(doc); apiErr != nil {
+				if _, apiErr := app.replaceConfig(doc, ""); apiErr != nil {
 					t.Fatal(apiErr)
 				}
 			}
@@ -241,7 +241,7 @@ func TestCertificateCheckAndSnapshot(t *testing.T) {
 	var current atomic.Pointer[tls.Config]
 	_, doc := sslTestServer(t, func(*tls.ClientHelloInfo) (*tls.Config, error) { return current.Load(), nil })
 	app := newTestApp(t, doc)
-	key := certKey(app.RuntimeSnapshot().SSLCerts[0])
+	key := certKey(app.runtime.SSLCerts[0])
 	now := time.Now()
 	leaf := &x509.Certificate{
 		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
@@ -313,7 +313,7 @@ func TestSSLExpiryCooldownSurvivesRestart(t *testing.T) {
 	doc["sslcerts"] = []any{map[string]any{"name": "local", "domain": "127.0.0.1",
 		"port": target.Listener.Addr().(*net.TCPAddr).Port, "callback": callback.URL + "?message="}}
 	app := newTestApp(t, doc)
-	key := certKey(app.RuntimeSnapshot().SSLCerts[0])
+	key := certKey(app.runtime.SSLCerts[0])
 	app.executeSSLCheck(key, app.certs[key])
 	if calls.Load() != 1 || app.certs[key].LastAlarm3.IsZero() {
 		t.Fatal("first expiry notification was not delivered")

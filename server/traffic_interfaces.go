@@ -129,7 +129,7 @@ func (b *trafficCounter) interval(current, uptime int64, now time.Time, next *in
 		return current, true
 	}
 	if prev == nil || next == nil {
-		return max64(0, current-b.Last), current < b.Last
+		return max(0, current-b.Last), current < b.Last
 	}
 	var delta int64
 	review := len(prev.Bytes) != len(next.Bytes)

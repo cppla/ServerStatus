@@ -406,7 +406,7 @@ def counted_interfaces(counters, bridge_ports=None):
 
     def fully_covered(name, ancestors):
         devices = lower.get(name)
-        if not devices or name in ancestors:
+        if not devices:
             return False
         # A bridge can send through any port, including a filtered veth used
         # as a gateway. Dropping it on a partial match would hide that traffic.
@@ -680,43 +680,10 @@ def _disk_io():
 
 
 def get_realtime_data():
-    '''
-    real time get system data
-    :return:
-    '''
-    t1 = threading.Thread(
-        target=_ping_thread,
-        kwargs={
-            'host': CU,
-            'mark': '10010',
-            'port': PROBEPORT
-        }
-    )
-    t2 = threading.Thread(
-        target=_ping_thread,
-        kwargs={
-            'host': CT,
-            'mark': '189',
-            'port': PROBEPORT
-        }
-    )
-    t3 = threading.Thread(
-        target=_ping_thread,
-        kwargs={
-            'host': CM,
-            'mark': '10086',
-            'port': PROBEPORT
-        }
-    )
-    t4 = threading.Thread(
-        target=_net_speed,
-    )
-    t5 = threading.Thread(
-        target=_disk_io,
-    )
-    for ti in [t1, t2, t3, t4, t5]:
-        ti.daemon = True
-        ti.start()
+    for host, mark in ((CU, '10010'), (CT, '189'), (CM, '10086')):
+        threading.Thread(target=_ping_thread, args=(host, mark, PROBEPORT), daemon=True).start()
+    for target in (_net_speed, _disk_io):
+        threading.Thread(target=target, daemon=True).start()
 
 
 def monitor_target(kind, target):

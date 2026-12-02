@@ -62,7 +62,7 @@ func TestInterfaceTrafficReconnectAndReset(t *testing.T) {
 	next = `{"network_in":4185,"network_out":505,"traffic_counters":{"eth0":[180,490],"added":[4005,15]}}`
 	report(next)
 	checkInterfaceUsage(t, restarted, 85, 195, true)
-	if _, err := restarted.ResetTraffic("s01"); err != nil {
+	if _, err := restarted.resetTraffic("s01", ""); err != nil {
 		t.Fatal(err)
 	}
 	report(next)
@@ -106,7 +106,7 @@ func TestInterfaceTrafficIncompleteReadings(t *testing.T) {
 	} {
 		report(bad)
 		checkInterfaceUsage(t, app, 10, 20, true)
-		if _, err := app.ResetTraffic("s01"); err == nil || err.Status != 409 {
+		if _, err := app.resetTraffic("s01", ""); err == nil || err.Status != 409 {
 			t.Fatalf("reset with unusable sample %s: got %v, want 409", bad, err)
 		}
 	}
