@@ -195,6 +195,10 @@
       if (input) input.focus({preventScroll:true});
       updatePointer(e.clientX);
     });
+    // A fast slider drag can start a browser fling that consumes the next tap.
+    track.addEventListener('touchmove', e => {
+      if (drag && e.cancelable) e.preventDefault();
+    }, {passive:false});
     track.addEventListener('pointermove', e => {if (drag?.id === e.pointerId) updatePointer(e.clientX);});
     track.addEventListener('pointerup', e => {
       if (drag?.id !== e.pointerId) return;

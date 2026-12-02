@@ -116,14 +116,10 @@ test.describe('mobile touch range', () => {
     const x = ms => box.x + box.width * ms / 301;
     const centerY = box.y + box.height / 2;
     const input = await page.context().newCDPSession(page);
-    // Use the same touch stream for the drags and the single tap between them.
-    async function touch(type, x, y) {
-      await input.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
-    }
     async function drag(from, to, y = centerY) {
-      await touch('touchStart', from, y);
-      await touch('touchMove', to, y);
-      await touch('touchEnd');
+      for (const [type, point] of [['touchStart', from], ['touchMove', to], ['touchEnd', null]]) {
+        await input.send('Input.dispatchTouchEvent', { type, touchPoints: point === null ? [] : [{ x:point, y }] });
+      }
     }
 
     // Start on the inside edge of the upper handle's finger target.
@@ -135,11 +131,7 @@ test.describe('mobile touch range', () => {
     await expect(page.locator('#smHitStats')).toContainText('命中 5 个节点');
     await expect(page.locator('#smList .sml-hit')).toHaveCount(5);
 
-    const reset = page.getByRole('button', { name: '重置', exact: true });
-    await reset.scrollIntoViewIfNeeded();
-    const button = await reset.boundingBox();
-    await touch('touchStart', button.x + button.width / 2, button.y + button.height / 2);
-    await touch('touchEnd');
+    await page.getByRole('button', { name: '重置', exact: true }).tap();
     await expect(range).toHaveText('20 – 80 ms');
     await expect(lower).toHaveValue('20');
     await expect(upper).toHaveValue('80');
