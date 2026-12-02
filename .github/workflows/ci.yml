@@ -45,10 +45,20 @@ jobs:
           node --check playwright.config.js
 
       - name: Test WebUI in Chromium
+        id: webui
         run: |
           pnpm install --frozen-lockfile
           pnpm exec playwright install --with-deps chromium
           pnpm test:webui
+
+      - name: Save failed Chromium traces
+        if: failure() && steps.webui.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromium-failure-traces
+          path: output/playwright/results/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Validate compose files
         run: |
