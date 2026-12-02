@@ -4,10 +4,6 @@ export PATH
 
 sh_ver="2.0.2"
 
-script_dir=$(
-  cd "$(dirname "$0")" || exit
-  pwd
-)
 file="/usr/local/ServerStatus"
 web_file="/usr/local/ServerStatus/web"
 server_file="/usr/local/ServerStatus/server"
@@ -54,26 +50,24 @@ check_installed_client_status() {
   [[ ! -e "${client_file}/client-linux.py" ]] && echo -e "${Error} $NAME 客户端没有安装，请检查 !" && exit 1
 }
 
-Download_Server_Status_server() {
-  cd "/tmp" || exit 1
-  rm -rf "/tmp/ServerStatus-main" "/tmp/main.zip"
-  wget -N --no-check-certificate https://github.com/cppla/ServerStatus/archive/refs/heads/main.zip
-  [[ ! -e "main.zip" ]] && echo -e "${Error} ServerStatus 服务端下载失败 !" && exit 1
-  unzip main.zip
-  rm -rf main.zip
-  [[ ! -d "/tmp/ServerStatus-main" ]] && echo -e "${Error} ServerStatus 服务端解压失败 !" && exit 1
-  cd "/tmp/ServerStatus-main/server" || exit 1
-  go build -trimpath -ldflags="-s -w -X main.version=${sh_ver}" -o /tmp/serverstatus .
-  [[ ! -x "/tmp/serverstatus" ]] && echo -e "${Error} ServerStatus Go 服务端编译失败，请确认 Go 版本满足 go.mod !" && cd "${script_dir}" && rm -rf "/tmp/ServerStatus-main" && exit 1
-  cd "${script_dir}" || exit 1
-  mkdir -p "${server_file}" "${web_file}/json"
-  install -m 0755 /tmp/serverstatus "${server_file}/serverstatus"
-  [[ ! -e "${server_conf}" ]] && install -m 0644 "/tmp/ServerStatus-main/server/config.json" "${server_conf}"
-  cp -a "/tmp/ServerStatus-main/web/." "${web_file}/"
-  rm -f /tmp/serverstatus
-  rm -rf "/tmp/ServerStatus-main"
-  [[ ! -x "${server_file}/serverstatus" ]] && echo -e "${Error} ServerStatus Go 服务端安装失败 !" && exit 1
-}
+Download_Server_Status_server() (
+  local staged source
+  mkdir -p "${server_file}" || return 1
+  staged=$(mktemp -d "${server_file}/.update.XXXXXX") || return 1
+  trap 'rm -rf -- "$staged"' EXIT
+  source="$staged/ServerStatus-main"
+  wget -O "$staged/main.zip" https://github.com/cppla/ServerStatus/archive/refs/heads/main.zip || return 1
+  unzip -q "$staged/main.zip" -d "$staged" || return 1
+  (cd "$source/server" && go build -trimpath -ldflags="-s -w -X main.version=${sh_ver}" -o "$staged/serverstatus" .) || return 1
+  chmod 0755 "$staged/serverstatus" || return 1
+  Download_Server_Status_Service server "$source/service/status-server.service" || return 1
+  mkdir -p "${web_file}/json" || return 1
+  if [[ ! -e "${server_conf}" ]]; then
+    install -m 0644 "$source/server/config.json" "${server_conf}" || return 1
+  fi
+  cp -a "$source/web/." "${web_file}/" || return 1
+  mv -f "$staged/serverstatus" "${server_file}/serverstatus"
+)
 
 Write_client_script() (
   local script="${client_file}/client-linux.py" staged
@@ -87,21 +81,26 @@ Write_client_script() (
   if [[ $1 != set ]]; then
     wget --no-check-certificate "${github_prefix}/clients/client-linux.py" -O "${staged}" || return 1
   fi
-  Client_config "$1" "${staged}" && mv -f "${staged}" "${script}"
+  Client_config "$1" "${staged}" || return 1
+  if [[ $1 != set ]]; then
+    Download_Server_Status_Service client || return 1
+  fi
+  mv -f "${staged}" "${script}"
 )
 
-Download_Server_Status_Service() {
-  local mode=$1
-  local service_note="服务端"
-  [[ ${mode} == "client" ]] && service_note="客户端"
-    wget --no-check-certificate "${github_prefix}/service/status-${mode}.service" -O "${service}/status-${mode}.service" ||
-      {
-        echo -e "${Error} $NAME ${service_note}服务管理脚本下载失败 !"
-        exit 1
-      }
-    systemctl enable "status-${mode}.service"
-  echo -e "${Info} $NAME ${service_note}服务管理脚本下载完成 !"
-}
+Download_Server_Status_Service() (
+  local unit="status-$1.service" staged
+  staged=$(mktemp "${service}/.${unit}.XXXXXX") || return 1
+  trap 'rm -f -- "$staged"' EXIT
+  if [[ -n ${2:-} ]]; then
+    cp "$2" "$staged" || return 1
+  else
+    wget -O "$staged" "${github_prefix}/service/$unit" || return 1
+  fi
+  [[ -s "$staged" ]] || { echo -e "${Error} $unit 为空"; return 1; }
+  chmod 0644 "$staged" && mv -f "$staged" "${service}/$unit" || return 1
+  systemctl daemon-reload && systemctl enable "$unit"
+)
 
 Installation_dependency() {
   local mode=$1
@@ -628,10 +627,8 @@ Install_ServerStatus_server() {
   echo -e "${Info} 开始安装/配置 依赖..."
   Installation_dependency "server"
   echo -e "${Info} 开始下载/安装..."
-  Download_Server_Status_server
-	Install_jq
-  echo -e "${Info} 开始下载/安装 服务脚本..."
-  Download_Server_Status_Service "server"
+  Download_Server_Status_server || return 1
+  Install_jq
   echo -e "${Info} 开始写入 配置文件..."
   Write_server_config
   Write_server_config_conf
@@ -649,28 +646,20 @@ Install_ServerStatus_client() {
   Installation_dependency "client"
   echo -e "${Info} 开始下载/安装..."
   Write_client_script install || return 1
-  echo -e "${Info} 开始下载/安装 服务脚本..."
-  Download_Server_Status_Service "client"
   echo -e "${Info} 所有步骤 安装完毕，开始启动..."
   Start_ServerStatus_client
 }
 
 Update_ServerStatus_server() {
   check_installed_server_status
-  systemctl stop status-server 2>/dev/null || true
-  Download_Server_Status_server
-  rm -f "${service}/status-server.service"
-  Download_Server_Status_Service "server"
-  Start_ServerStatus_server
+  Download_Server_Status_server || return 1
+  Restart_ServerStatus_server
 }
 
 Update_ServerStatus_client() {
   check_installed_client_status
   Write_client_script update || return 1
-  systemctl stop status-client
-  rm -rf  ${service}/status-client.service
-  Download_Server_Status_Service "client"
-  Start_ServerStatus_client
+  Restart_ServerStatus_client
 }
 
 Start_ServerStatus_server() {
@@ -702,7 +691,7 @@ fi
 
 Restart_ServerStatus_server() {
   check_installed_server_status
-  systemctl restart status-server
+  systemctl restart status-server || return 1
 if (systemctl -q is-active status-server)
      then
      echo -e "${Info} $NAME 服务端重启成功 !"
@@ -765,7 +754,7 @@ fi
 }
 
 Restart_ServerStatus_client() {
-  systemctl restart status-client
+  systemctl restart status-client || return 1
 if (systemctl -q is-active status-client) then
      echo -e "${Info} $NAME 重启成功 !"
 else
@@ -806,12 +795,10 @@ Update_Shell() {
   sh_new_ver=$(wget --no-check-certificate -qO- -t1 -T3 "${github_prefix}/status.sh" | grep 'sh_ver="' | awk -F "=" '{print $NF}' | sed 's/\"//g' | head -1)
   [[ -z ${sh_new_ver} ]] && echo -e "${Error} 无法链接到 Github !" && exit 0
   if  [[ -e "${service}/status-client.service" ]]; then
-    rm -rf ${service}/status-client.service
-    Download_Server_Status_Service "client"
+    Download_Server_Status_Service "client" || return 1
   fi
   if  [[ -e "${service}/status-server.service" ]]; then
-    rm -rf ${service}/status-server.service
-    Download_Server_Status_Service "server"
+    Download_Server_Status_Service "server" || return 1
   fi
   wget -N --no-check-certificate "${github_prefix}/status.sh"
   echo -e "脚本已更新为最新版本[ ${sh_new_ver} ] !(注意：因为更新方式为直接覆盖当前运行的脚本，所以可能下面会提示一些报错，无视即可)" && exit 0
