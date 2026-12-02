@@ -60,6 +60,22 @@ PING_PACKET_HISTORY_LEN = _env_int("PING_PACKET_HISTORY_LEN", PING_PACKET_HISTOR
 CU = _env_str("CU", CU)
 CT = _env_str("CT", CT)
 CM = _env_str("CM", CM)
+traffic_scope = os.getenv("TRAFFIC_INTERFACES", "").strip()
+TRAFFIC_INTERFACES = {name.strip() for name in traffic_scope.split(",")} if traffic_scope else set()
+_last_traffic_warning = ""
+
+
+def get_traffic_boot_id():
+    if sys.platform.startswith('linux'):
+        try:
+            with open('/proc/sys/kernel/random/boot_id', encoding='ascii') as boot:
+                return boot.read(37).strip()
+        except (OSError, UnicodeError):
+            pass
+    return None
+
+
+TRAFFIC_BOOT_ID = get_traffic_boot_id()
 
 def parse_cli_args(arguments):
     overrides = {}
@@ -374,39 +390,122 @@ def linux_bond_members(names):
     return members
 
 
-def counted_interfaces(counters):
+def counted_interfaces(counters, bridge_ports=None):
+    if TRAFFIC_INTERFACES:
+        return TRAFFIC_INTERFACES.intersection(counters)
     included = {name for name in counters if not is_ignored_network_interface(name)}
     if not sys.platform.startswith('linux'):
         return included
     parents = linux_vlan_parents(counters)
-    # A VLAN whose lower device is hidden still carries reportable traffic.
-    counted = included.copy()
-    for name in included:
-        visited = {name}
-        parent = parents.get(name)
-        while parent is not None and parent not in visited:
-            if parent in included:
-                counted.remove(name)
-                break
-            visited.add(parent)
-            parent = parents.get(parent)
-    return counted - linux_bond_members(counted)
+    lower = {name: [parent] for name, parent in parents.items()}
+    for name in included.union(parents.values()):
+        try:
+            lower[name] = os.listdir('/sys/class/net/{}/brif'.format(name))
+        except OSError:
+            continue
+
+    def fully_covered(name, ancestors):
+        devices = lower.get(name)
+        if not devices or name in ancestors:
+            return False
+        # A bridge can send through any port, including a filtered veth used
+        # as a gateway. Dropping it on a partial match would hide that traffic.
+        path = ancestors | {name}
+        return all(port not in path and (port in included or fully_covered(port, path))
+                   for port in devices)
+
+    counted = {name for name in included if not fully_covered(name, set())}
+    counted -= linux_bond_members(counted)
+    if bridge_ports is not None:
+        # Entries in lower other than VLANs came from a successful brif read.
+        for name in included.intersection(lower).difference(parents):
+            if lower[name]:
+                bridge_ports[name] = lower[name]
+    return counted
 
 
-def network_counters():
+def network_counters(bridges=None):
     counters = {}
-    with open('/proc/net/dev') as devices:
-        for line in devices:
-            name, separator, data = line.rpartition(':')
-            if separator:
-                fields = data.split()
-                counters[name.strip()] = int(fields[0]), int(fields[8])
-    return {name: counters[name] for name in counted_interfaces(counters)}
+    try:
+        with open('/proc/net/dev') as devices:
+            for line in devices:
+                name, separator, data = line.rpartition(':')
+                if separator:
+                    fields = data.split()
+                    counters[name.strip()] = int(fields[0]), int(fields[8])
+    except OSError:
+        return {}
+    bridge_ports = {} if bridges is not None else None
+    selected = counted_interfaces(counters, bridge_ports)
+    if bridge_ports:
+        for name, ports in bridge_ports.items():
+            bridges[name] = (counters[name], ports)
+    return {name: counters[name] for name in selected}
 
 
-def liuliang():
-    counters = network_counters().values()
-    return sum(rx for rx, _ in counters), sum(tx for _, tx in counters)
+def liuliang(counters=None):
+    global _last_traffic_warning
+    if counters is None:
+        counters = network_counters()
+    missing = TRAFFIC_INTERFACES.difference(counters)
+    warning = ""
+    if missing:
+        warning = "Missing TRAFFIC_INTERFACES: " + ", ".join(repr(name) for name in sorted(missing))
+    elif not counters:
+        warning = "No eligible traffic interface. Check TRAFFIC_INTERFACES and network visibility."
+    if warning and warning != _last_traffic_warning:
+        print(warning, file=sys.stderr, flush=True)
+    _last_traffic_warning = warning
+    if warning:
+        return None
+    return sum(rx for rx, _ in counters.values()), sum(tx for _, tx in counters.values())
+
+
+def interface_key(name):
+    try:
+        return socket.if_nametoindex(name)
+    except (AttributeError, OSError, ValueError):
+        # Some platforms expose display names that have no socket index.
+        return name
+
+
+def add_network_traffic(report):
+    bridges = {}
+    counters = network_counters(bridges)
+    totals = liuliang(counters)
+    if totals is None:
+        report['traffic_unavailable'] = True
+        return
+    if TRAFFIC_INTERFACES:
+        report['traffic_explicit'] = True
+    report['network_in'], report['network_out'] = totals
+    report['network_rx'] = netSpeed['netrx']
+    report['network_tx'] = netSpeed['nettx']
+    if TRAFFIC_BOOT_ID:
+        report['traffic_boot_id'] = TRAFFIC_BOOT_ID
+
+    standby = {}
+    for name, (pair, ports) in bridges.items():
+        if name in counters:
+            if not counters.keys().isdisjoint(ports):
+                report['traffic_overlap'] = True
+        elif all(port in counters for port in ports):
+            # Only direct, selected ports can explain the bridge's overlap.
+            standby[name] = (pair, ports)
+
+    ids = {}
+    for name in list(counters) + list(standby):
+        ident = interface_key(name) if sys.platform.startswith('linux') else name
+        ids[name] = 'i' + str(ident) if isinstance(ident, int) else 'n' + ident
+    if len(set(ids.values())) != len(ids):
+        # A rename between reading the counters and resolving indexes.
+        return
+    report['traffic_counters'] = {ids[name]: pair for name, pair in counters.items()}
+    if standby:
+        report['traffic_standby'] = {
+            ids[name]: {'bytes': pair, 'ports': sorted(ids[port] for port in ports)}
+            for name, (pair, ports) in standby.items()
+        }
 
 
 def tupd():
@@ -450,12 +549,8 @@ def update_network_status(report, ip_version, next_check):
         return now + 10
     return next_check
 
-lostRate = {
-    '10010': 0.0,
-    '189': 0.0,
-    '10086': 0.0
-}
-pingTime = dict.fromkeys(('10010', '189', '10086'), -1)
+lostRate = dict.fromkeys(('10010', '189', '10086'))
+pingTime = dict.fromkeys(lostRate, -1)
 netSpeed = {'netrx': 0, 'nettx': 0, 'clock': None, 'counters': {}}
 diskIO = {
     'read': 0,
@@ -479,6 +574,14 @@ def update_net_speed(counters, now_clock=None):
         rx, tx = int(rx / elapsed), int(tx / elapsed)
     netSpeed.update(counters=counters, clock=now_clock, netrx=rx, nettx=tx)
     return rx, tx
+
+def add_probe_metrics(report):
+    for mark, loss in lostRate.items():
+        # Leave the optional loss field absent until this probe has warmed up.
+        if loss is not None:
+            report['ping_' + mark] = loss * 100
+        report['time_' + mark] = pingTime[mark]
+
 
 def _ping_thread(host, mark, port):
     lostPacket = 0
@@ -522,12 +625,7 @@ def _net_speed():
     while True:
         samples = {}
         for name, counters in network_counters().items():
-            try:
-                key = socket.if_nametoindex(name)
-            except (AttributeError, OSError, ValueError):
-                # Some platforms expose display names that have no socket index.
-                key = name
-            samples[key] = counters
+            samples[interface_key(name)] = counters
         update_net_speed(samples)
         time.sleep(INTERVAL)
 
@@ -822,7 +920,6 @@ if __name__ == '__main__':
             CPUModel = get_cpu_model()
             while True:
                 CPU = get_cpu(stream.wait_for_sample)
-                NET_IN, NET_OUT = liuliang()
                 Uptime = get_uptime()
                 Load_1, Load_5, Load_15 = os.getloadavg()
                 MemoryTotal, MemoryUsed, SwapTotal, SwapFree = get_memory()
@@ -845,16 +942,8 @@ if __name__ == '__main__':
                 array['cpu'] = CPU
                 array['cpu_cores'] = CPUCores
                 array['cpu_model'] = CPUModel
-                array['network_rx'] = netSpeed.get("netrx")
-                array['network_tx'] = netSpeed.get("nettx")
-                array['network_in'] = NET_IN
-                array['network_out'] = NET_OUT
-                array['ping_10010'] = lostRate.get('10010') * 100
-                array['ping_189'] = lostRate.get('189') * 100
-                array['ping_10086'] = lostRate.get('10086') * 100
-                array['time_10010'] = pingTime.get('10010')
-                array['time_189'] = pingTime.get('189')
-                array['time_10086'] = pingTime.get('10086')
+                add_network_traffic(array)
+                add_probe_metrics(array)
                 array['tcp'], array['udp'], array['process'], array['thread'] = tupd()
                 array['io_read'] = diskIO.get("read")
                 array['io_write'] = diskIO.get("write")

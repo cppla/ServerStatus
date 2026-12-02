@@ -173,3 +173,58 @@ func TestNumericMonitorNameReturnsUpdatedItem(t *testing.T) {
 		t.Fatalf("numeric name update: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
+
+func TestHTTPMonitorValidationPreservesExistingConfiguration(t *testing.T) {
+	doc := minimalTestConfig()
+	legacy := MonitorConfig{Name: "legacy", Type: "htps", Host: "localhost", Interval: 10}
+	doc["monitors"] = []any{legacy}
+	app := newTestApp(t, doc)
+	router := app.router()
+	if err := app.ReloadConfig(); err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path string, body any, want int) string {
+		t.Helper()
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response := performRequest(router, method, path, string(encoded), "test-token")
+		if response.Code != want {
+			t.Fatalf("%s %s: status=%d, want %d; %s", method, path, response.Code, want, response.Body)
+		}
+		return response.Body.String()
+	}
+	valid := MonitorConfig{Name: "public", Type: "tcp", Host: "TCP://[::1]:443/", Interval: 30}
+	request(http.MethodPost, "/api/monitors", valid, http.StatusCreated)
+	// An older whole-document editor may reorder monitors or edit a different collection.
+	doc["monitors"] = []any{valid, legacy}
+	request(http.MethodPut, "/api/config", doc, http.StatusOK)
+	initial, err := os.ReadFile(app.opts.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation := app.generation.Load()
+	badPort := MonitorConfig{Name: "bad-port", Type: "tcp", Host: "127.0.0.1:65536"}
+	for _, tc := range []struct {
+		method, path, field string
+		body                any
+	}{
+		{http.MethodPost, "/api/monitors", "type", MonitorConfig{Name: "typo", Type: "htps", Host: "example.org"}},
+		{http.MethodPost, "/api/monitors", "host", badPort},
+		{http.MethodPost, "/api/monitors", "type", legacy}, // Cannot add another copy of an invalid legacy entry.
+		{http.MethodPut, "/api/monitors/0", "host", badPort},
+		{http.MethodPut, "/api/config", "host", ConfigDocument{"monitors": []any{legacy, badPort}}},
+	} {
+		result := request(tc.method, tc.path, tc.body, http.StatusBadRequest)
+		if !strings.Contains(result, `"field":"`+tc.field+`"`) {
+			t.Fatalf("expected validation error for %s: %s", tc.field, result)
+		}
+	}
+	after, err := os.ReadFile(app.opts.ConfigPath)
+	if err != nil || string(after) != string(initial) || generation != app.generation.Load() {
+		t.Fatalf("rejected edit persisted or reloaded: %v", err)
+	}
+	legacy.Type = "http"
+	request(http.MethodPut, "/api/monitors/1", legacy, http.StatusOK)
+}

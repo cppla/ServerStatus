@@ -96,6 +96,39 @@ test('long monitor and region names fit their own columns on phones', async ({ p
   }
 });
 
+test('phone region names stay visible beside the last monitoring target', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  const targets = ['北京联通', '北京移动', '北京电信'];
+  const snapshot = { monitor_targets: targets, servers: [
+    { name: 'jp', location: '🇯🇵', online4: true, custom: '北京电信=35' },
+    { name: 'us', location: 'US', online4: false }
+  ] };
+  await page.route('**/json/stats.json*', route => route.fulfill({ json: snapshot }));
+  await page.goto('/');
+  await page.getByRole('button', { name: '服务', exact: true }).click();
+  const scroller = page.locator('.sm-regions-scroll');
+  const measure = () => scroller.evaluate(el => {
+    el.scrollLeft = el.scrollWidth;
+    const box = el.getBoundingClientRect();
+    const rows = [...el.querySelectorAll('.sm-region-grid')];
+    return {
+      offset: el.scrollLeft,
+      namesAtLeft: rows.every(row => Math.abs(row.firstElementChild.getBoundingClientRect().left - box.left) < 1),
+      lastColumnVisible: rows.every(row => {
+        const cell = row.lastElementChild.getBoundingClientRect();
+        return cell.right <= box.right && cell.left >= row.firstElementChild.getBoundingClientRect().right;
+      })
+    };
+  });
+  await expect(scroller.getByText('日本', { exact: true })).toBeVisible();
+  expect(await measure()).toEqual({ offset: 0, namesAtLeft: true, lastColumnVisible: true });
+  targets.push('上海电信', '上海移动', '上海联通');
+  await expect(scroller.getByText('上海联通', { exact: true })).toBeVisible();
+  const wide = await measure();
+  expect(wide.offset).toBeGreaterThan(0);
+  expect(wide.namesAtLeft && wide.lastColumnVisible).toBe(true);
+});
+
 test('service map and node list stay usable across desktop and phone widths', async ({ page }) => {
   await page.route('**/json/stats.json*', route => route.fulfill({
     json: {

@@ -360,6 +360,31 @@
     regions[id] = callouts[id] || {name:id,point,label:[x + dir*15, y>32 ? y-10 : y+14,dir<0?'end':'start'],compact:[x + dir*23, y>48 ? y-25 : y+28]};
   }
   const bands = new Set(['deep-green','green','lime','amber','ochre','none']);
+  const regionNames = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames('zh-CN', {type:'region'}) : null;
+  const codeByName = new Map(Object.entries(callouts).map(([code, info]) => [info.name, code]));
+  if (regionNames) {
+    for (const locale of ['zh-CN', 'en']) {
+      for (const style of ['long', 'short']) {
+        const labels = new Intl.DisplayNames(locale, {type:'region', style});
+        for (const code of Object.keys(regions)) codeByName.set(labels.of(code).toLowerCase(), code);
+      }
+    }
+  }
+
+  function regionCode(label) {
+    if (/^\p{Regional_Indicator}{2}$/u.test(label)) {
+      return Array.from(label, c => String.fromCharCode(c.codePointAt(0) - 0x1f1e6 + 65)).join('');
+    }
+    return codeByName.get(label.toLowerCase()) || (/^[a-z]{2}$/i.test(label) ? label.toUpperCase() : undefined);
+  }
+
+  function region(location) {
+    const raw = String(location || '').trim();
+    const flag = raw.match(/\p{Regional_Indicator}{2}/u);
+    const id = regionCode(flag ? flag[0] : raw);
+    return id ? [id, callouts[id]?.name || regionNames?.of(id) || id] : ['location-' + raw, raw || '位置未标注'];
+  }
+
   const views = new WeakMap();
   let nextTooltipId = 0;
 
@@ -786,5 +811,5 @@
     positionMarkers(view, focusedIds);
     syncTooltip(view);
   }
-  window.serviceGeo = {draw, regionCodes: Object.keys(regions)};
+  window.serviceGeo = {draw, region, regionCode, regionCodes: Object.keys(regions)};
 })();

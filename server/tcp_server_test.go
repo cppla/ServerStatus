@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -169,6 +171,38 @@ func TestAgentProtocolAndTrafficState(t *testing.T) {
 	readContains(t, wrongReader, "Wrong username")
 	_ = wrong.Close()
 
+	// A manual config edit must pass the same checks before a hot reload
+	// can replace the running configuration or disconnect this agent.
+	original, err := os.ReadFile(app.opts.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := app.ConfigSnapshot()
+	doc["monitors"] = []any{MonitorConfig{Name: "invalid", Host: "127.0.0.1:65536", Type: "tcp"}}
+	edited, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(app.opts.ConfigPath, edited, 0600); err != nil {
+		t.Fatal(err)
+	}
+	generation := app.generation.Load()
+	response := performRequest(app.router(), http.MethodPost, "/api/reload", "", "test-token")
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"field":"host"`) ||
+		app.generation.Load() != generation || app.RuntimeSnapshot().Monitors[0].Name != "example" {
+		t.Fatalf("invalid hot reload: status=%d, body=%s", response.Code, response.Body)
+	}
+	if _, err := fmt.Fprintln(connection, `update {"cpu":17}`); err != nil {
+		t.Fatal(err)
+	}
+	readContains(t, reader, "0")
+	current = app.SnapshotStats()["servers"].([]any)[0].(map[string]any)
+	if current["online4"] != true || current["cpu"] != 17 {
+		t.Fatalf("original connection no longer updating: %v", current)
+	}
+	if err := os.WriteFile(app.opts.ConfigPath, original, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if apiErr := app.ReloadConfig(); apiErr != nil {
 		t.Fatal(apiErr)
 	}

@@ -148,6 +148,91 @@ test('returning to a clean editor keeps the selection and picks up external chan
   }
 });
 
+for (const method of ['PUT', 'DELETE', 'POST']) {
+  test(`a delayed ${method} preserves newer monitor edits`, async ({page, request}) => {
+    const headers = {Authorization:'Bearer test-token'};
+    const names = ['draft-A', 'draft-B', 'draft-C'];
+    const monitor = name => ({name, host:'localhost:80', type:'tcp'});
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    try {
+      for (const name of names.slice(0, 2)) {
+        expect((await request.post('/api/monitors', {headers, data:monitor(name)})).status()).toBe(201);
+      }
+      await page.addInitScript(() => localStorage.setItem('serverstatusAdminToken', 'test-token'));
+      await page.goto('/');
+      await page.locator('#navTabs [data-tab=config]').click();
+      await expect(page.locator('#adminStatus')).toContainText('已连接管理 API');
+      await page.locator('#configTypeTabs [data-type=monitors]').click();
+      const list = page.locator('#configItemList'), fields = page.locator('#configFields');
+      const host = fields.locator('[name=host]');
+      const save = page.locator('#configForm button[type=submit]');
+      let committed;
+      const committedResponse = new Promise(resolve => { committed = resolve; });
+      await page.route('**/api/monitors**', async route => {
+        if (route.request().method() !== method) return route.continue();
+        const response = await route.fetch();
+        committed(response.status());
+        await pending;
+        await route.fulfill({response});
+      });
+      if (method === 'POST') {
+        await page.locator('#addConfigItemBtn').click();
+        await fields.locator('[name=name]').fill(names[2]);
+        await fields.locator('[name=type]').fill('tcp');
+      } else {
+        await list.getByText(names[0], {exact:true}).click();
+      }
+      if (method === 'DELETE') {
+        page.once('dialog', dialog => dialog.accept());
+        await page.locator('#deleteConfigItemBtn').click();
+      } else {
+        await host.fill('localhost:81');
+        await save.click();
+      }
+      expect(await committedResponse).toBe(method === 'POST' ? 201 : 200);
+      if (method !== 'POST') await list.getByText(names[1], {exact:true}).click();
+      await host.fill('localhost:82');
+      await expect(save).toBeDisabled();
+      release();
+      await expect(save).toBeEnabled();
+      await expect(host).toBeFocused();
+      await expect(host).toHaveValue('localhost:82');
+      const current = method === 'POST' ? names[2] : names[1];
+      await expect(list.locator('[aria-current=true]')).toContainText(current);
+      expect(await host.evaluate(el => el.defaultValue)).toBe(method === 'POST' ? 'localhost:81' : 'localhost:80');
+      await save.click();
+      await expect.poll(async () => {
+        const {monitors} = await (await request.get('/api/monitors', {headers})).json();
+        return monitors.find(m => m.name === current)?.host;
+      }).toBe('localhost:82');
+      const {monitors} = await (await request.get('/api/monitors', {headers})).json();
+      expect(monitors.filter(m => m.name === current)).toHaveLength(1);
+      if (method === 'PUT') expect(monitors.find(m => m.name === names[0]).host).toBe('localhost:81');
+      if (method === 'DELETE') expect(monitors.some(m => m.name === names[0])).toBe(false);
+    } finally {
+      release();
+      for (const name of names) await request.delete('/api/monitors/' + name, {headers});
+    }
+  });
+}
+
+test('a failed traffic reset preserves the node draft', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('serverstatusAdminToken', 'test-token'));
+  await page.goto('/');
+  await page.locator('#navTabs [data-tab=config]').click();
+  await page.locator('#configItemList').getByText('fixture-node', {exact:true}).click();
+  const location = page.locator('#configFields [name=location]');
+  await location.fill('Tokyo-draft');
+  page.once('dialog', dialog => dialog.accept());
+  const response = page.waitForResponse(r => r.url().endsWith('/reset-traffic'));
+  await page.locator('#resetTrafficBtn').click();
+  expect((await response).status()).toBe(409);
+  await expect(page.locator('#adminStatus')).toContainText('重置月流量失败');
+  await expect(location).toHaveValue('Tokyo-draft');
+  expect(await location.evaluate(el => el.defaultValue)).toBe('CN');
+});
+
 for (const reuseName of [false, true]) {
   test(`a stale reset cannot clear a recreated node (same display name: ${reuseName})`, async ({ page, request }) => {
     const { connect } = require('node:net');
@@ -204,7 +289,11 @@ for (const reuseName of [false, true]) {
       await page.locator('#refreshConfigBtn').click();
       await expect(page.locator('#resetTrafficBtn')).toBeHidden();
       await page.locator('#configItemList').getByText(replacement.name, { exact: true }).click();
+      const draft = page.locator('#configFields [name=location]');
+      await draft.fill('new-location-draft');
       expect(await reset()).toBe(200);
+      await expect(page.locator('#adminStatus')).toContainText('已重置为 0');
+      await expect(draft).toHaveValue('new-location-draft');
       expect(await usage()).toEqual([0, 0]);
     } finally {
       if (wire) wire.destroy();

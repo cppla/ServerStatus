@@ -299,6 +299,7 @@ function pushHistory(arr, value){
 
 function visibleServers(){
   const q = S.filters.query.trim().toLowerCase();
+  const queryRegion = q && window.serviceGeo.regionCode(q);
   let rows = S.servers.filter(server => {
     const m = metrics(server);
     if(S.filters.status === 'online' && !m.online) return false;
@@ -307,7 +308,9 @@ function visibleServers(){
     const os = osLabel(server.os);
     if(S.filters.os !== 'all' && os !== S.filters.os) return false;
     if(!q) return true;
-    return [server.name, server.type, server.host, server.location, os].some(v => String(v || '').toLowerCase().includes(q));
+    const [regionId, regionName] = window.serviceGeo.region(server.location);
+    return regionId === queryRegion || [server.name, server.type, server.host, server.location, regionName, os]
+      .some(v => String(v || '').toLowerCase().includes(q));
   });
   const dir = S.filters.dir === 'asc' ? 1 : -1;
   const value = server => {
@@ -373,13 +376,8 @@ function renderMonitorsView(){
 function renderSSLView(){
   const compact = isCompactLayout();
   S.layoutCompact = compact;
-  if(compact){
-    clearHTML('sslBody');
-    renderSSLCards();
-  }else{
-    clearHTML('sslCards');
-    renderSSL();
-  }
+  clearHTML(compact ? 'sslBody' : 'sslCards');
+  renderCertificates(compact);
 }
 
 const scheduleServersRender = debounce(() => {
@@ -685,24 +683,94 @@ function certIssuerHTML(c){
 function certificateExpiryUTC(timestamp){
   return new Date(timestamp * 1000).toISOString().slice(0, 19).replace('T', ' ');
 }
-function renderSSL(){
-  $('sslBody').innerHTML = S.ssl.map(c => {
-    const { cls, status } = sslStatus(c);
-    const hasExpiry = !c.error && !!c.expire_ts;
-    const dt = hasExpiry ? certificateExpiryUTC(c.expire_ts) : '-';
-    const alertClass = cls === 'err' ? 'alert-critical' : cls === 'warn' ? 'alert-warning' : '';
-    return `<tr class="${alertClass}"><td>${esc(c.name || '-')}</td><td>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</td><td>${certIssuerHTML(c)}</td><td>${esc(c.port || 443)}</td><td><span class="badge ${cls}">${esc(hasExpiry ? c.expire_days : '-')}</span></td><td>${dt}</td><td><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></td></tr>`;
-  }).join('') || `<tr><td colspan="7" class="muted" style="text-align:center;padding:1rem;">无证书数据</td></tr>`;
+// Patch display-only markup without detaching text that a reader is selecting.
+function patchDisplayNode(current, next){
+  if(current.isEqualNode(next)) return;
+  if(current.nodeName !== next.nodeName){
+    current.replaceWith(next);
+    return;
+  }
+  if(current.nodeType === Node.TEXT_NODE){
+    current.data = next.data;
+    return;
+  }
+  for(const attr of [...current.attributes]){
+    if(!next.hasAttribute(attr.name)) current.removeAttribute(attr.name);
+  }
+  for(const attr of next.attributes){
+    if(current.getAttribute(attr.name) !== attr.value) current.setAttribute(attr.name, attr.value);
+  }
+  const children = [...current.childNodes];
+  const incoming = [...next.childNodes];
+  incoming.forEach((child, i) => {
+    if(children[i]) patchDisplayNode(children[i], child);
+    else current.append(child);
+  });
+  children.slice(incoming.length).forEach(child => child.remove());
 }
-function renderSSLCards(){
-  const wrap = $('sslCards');
-  wrap.innerHTML = S.ssl.map(c => {
-    const { cls, status } = sslStatus(c);
-    const hasExpiry = !c.error && !!c.expire_ts;
-    const dt = hasExpiry ? certificateExpiryUTC(c.expire_ts) : '-';
-    const alertClass = cls === 'err' ? ' alert-critical' : cls === 'warn' ? ' alert-warning' : '';
-    return `<div class="card${alertClass}"><div class="card-header"><div class="card-title">${esc(c.name || '-')}</div><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></div><div class="kvlist"><div><span class="key">域名</span><span>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</span><span class="cert-issuer-line"><span class="cert-issuer-label">签发机构</span> ${certIssuerHTML(c)}</span></div><div><span class="key">端口</span><span>${esc(c.port || 443)}</span></div><div><span class="key">剩余</span><span>${hasExpiry ? `${esc(c.expire_days)} 天` : '-'}</span></div><div><span class="key">到期（UTC）</span><span>${dt}</span></div></div></div>`;
-  }).join('') || '<div class="empty-state">无证书数据</div>';
+
+function updateDisplayRows(container, incoming){
+  // Buckets preserve occurrences even when a legacy snapshot repeats a certificate.
+  const existing = new Map();
+  for(const row of container.children){
+    const key = row.dataset.key;
+    if(!existing.has(key)) existing.set(key, []);
+    existing.get(key).push(row);
+  }
+  const rows = incoming.map(next => {
+    const current = existing.get(next.dataset.key)?.shift();
+    if(!current) return next;
+    patchDisplayNode(current, next);
+    return current;
+  });
+  for(const unused of existing.values()) unused.forEach(row => row.remove());
+
+  // Moving a row with insertBefore collapses selections inside it. Keep their
+  // text endpoints across a genuine reorder, including live latency sorting.
+  const selection = window.getSelection();
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  const selecting = !selection.isCollapsed && (container.contains(anchorNode) || container.contains(focusNode));
+  rows.forEach((row, index) => {
+    const at = container.children[index] || null;
+    if(row !== at) container.insertBefore(row, at);
+  });
+  if(selecting && anchorNode.isConnected && focusNode.isConnected &&
+      (selection.anchorNode !== anchorNode || selection.focusNode !== focusNode ||
+       selection.anchorOffset !== anchorOffset || selection.focusOffset !== focusOffset)){
+    selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+  }
+}
+
+function certificateHTML(c, compact){
+  const { cls, status } = sslStatus(c);
+  const hasExpiry = !c.error && !!c.expire_ts;
+  const dt = hasExpiry ? certificateExpiryUTC(c.expire_ts) : '-';
+  const alertClass = cls === 'err' ? 'alert-critical' : cls === 'warn' ? 'alert-warning' : '';
+  if(compact){
+    return `<div class="card${alertClass ? ' ' + alertClass : ''}"><div class="card-header"><div class="card-title">${esc(c.name || '-')}</div><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></div><div class="kvlist"><div><span class="key">域名</span><span>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</span><span class="cert-issuer-line"><span class="cert-issuer-label">签发机构</span> ${certIssuerHTML(c)}</span></div><div><span class="key">端口</span><span>${esc(c.port || 443)}</span></div><div><span class="key">剩余</span><span>${hasExpiry ? `${esc(c.expire_days)} 天` : '-'}</span></div><div><span class="key">到期（UTC）</span><span>${dt}</span></div></div></div>`;
+  }
+  return `<tr class="${alertClass}"><td>${esc(c.name || '-')}</td><td>${esc(String(c.domain || '').replace(/^https?:\/\//,''))}</td><td>${certIssuerHTML(c)}</td><td>${esc(c.port || 443)}</td><td><span class="badge ${cls}">${esc(hasExpiry ? c.expire_days : '-')}</span></td><td>${dt}</td><td><span class="badge ${cls}" title="${esc(c.error || '')}">${status}</span></td></tr>`;
+}
+
+const certificateViews = new WeakMap();
+function renderCertificates(compact){
+  const container = $(compact ? 'sslCards' : 'sslBody');
+  const entries = S.ssl.map(c => ({
+    key: JSON.stringify([c.name, c.domain, c.port || 443]),
+    html: certificateHTML(c, compact)
+  }));
+  const previous = certificateViews.get(container);
+  if(container.firstChild && previous && entries.length === previous.length &&
+      entries.every((entry, i) => entry.key === previous[i].key && entry.html === previous[i].html)) return;
+  const rows = entries.map(({key, html}) => {
+    const row = htmlElement(html);
+    row.dataset.key = key;
+    return row;
+  });
+  if(!rows.length) rows.push(htmlElement(compact ? '<div class="empty-state">无证书数据</div>'
+    : '<tr><td colspan="7" class="muted" style="text-align:center;padding:1rem;">无证书数据</td></tr>'));
+  updateDisplayRows(container, rows);
+  certificateViews.set(container, entries);
 }
 
 function detailTrafficPeriod(s){
@@ -768,6 +836,7 @@ function refreshDetail(){
         <div class="kv"><span>总流量 ↓|↑</span><span class="mono">${humanMinMBFromB(s.network_in)} | ${humanMinMBFromB(s.network_out)}</span></div>
         <div class="kv"><span>本月 ↓|↑</span><span>${trafficCaps(m, true)}</span></div>
         ${detailTrafficPeriod(s)}
+        ${s.traffic_needs_review === true ? '<div class="kv" role="note"><span class="node-status" data-state="warning">待核对</span><span>本期流量可能漏计或重复，计费前请核对出口记录。</span></div>' : ''}
       </section>
       <section class="detail-section"><h4>连接</h4>
         <div class="kv"><span>TCP / UDP</span><span class="mono">${hasReading(live.tcp_count) ? live.tcp_count : '—'} / ${hasReading(live.udp_count) ? live.udp_count : '—'}</span></div>
@@ -989,6 +1058,7 @@ function setAdminStatus(text, cls){
   el.textContent = text;
 }
 async function loadConfig(automatic = false){
+  if(S.admin.saving) return;
   const version = ++configReadVersion;
   const { selectedType, selectedIndex } = S.admin;
   let data;
@@ -1167,16 +1237,29 @@ function selectConfigItem(index, focusEditor){
 }
 function renderConfigEditor(item){
   const def = activeConfigDef();
-  const editing = S.admin.selectedIndex >= 0 && item;
-  const current = item || {};
-  $('configEditorTitle').textContent = `${editing ? '编辑' : '新增'}${def.label}`;
   $('configEditorHint').textContent = def.hint;
-  $('configFields').innerHTML = def.fields.map(field => fieldHTML(field, current)).join('');
+  $('configFields').innerHTML = def.fields.map(field => fieldHTML(field, item || {})).join('');
+  syncConfigActions();
+}
+function syncConfigActions(){
+  const editing = S.admin.selectedIndex >= 0;
+  const busy = S.admin.saving;
+  $('configEditorTitle').textContent = `${editing ? '编辑' : '新增'}${activeConfigDef().label}`;
   const resetTrafficBtn = $('resetTrafficBtn');
   const canResetTraffic = editing && S.admin.selectedType === 'servers';
   resetTrafficBtn.style.display = canResetTraffic ? '' : 'none';
-  resetTrafficBtn.disabled = !canResetTraffic || S.admin.saving;
-  $('deleteConfigItemBtn').disabled = !editing;
+  resetTrafficBtn.disabled = !canResetTraffic || busy;
+  $('deleteConfigItemBtn').disabled = !editing || busy;
+  $('configForm').querySelector('[type=submit]').disabled = busy;
+  $('refreshConfigBtn').disabled = busy;
+  $('adminTokenForm').querySelector('[type=submit]').disabled = busy;
+  $('adminReload').disabled = busy;
+}
+function setConfigSaving(busy){
+  if(busy) configReadVersion++;
+  S.admin.saving = busy;
+  S.suppressStatsReloadUntil = Date.now() + 8000;
+  syncConfigActions();
 }
 function fieldHTML(field, item){
   const value = item[field.name] ?? field.default ?? '';
@@ -1225,38 +1308,75 @@ function configItemPath(key, index){
   const id = key === 'servers' ? current.username : String(index);
   return `/api/${key}/${encodeURIComponent(id || String(index))}`;
 }
-async function saveConfigItem(key, index, item){
-  S.admin.saving = true;
-  S.suppressStatsReloadUntil = Date.now() + 8000;
-  try{
-    const data = await api(configItemPath(key, index), { method: index >= 0 ? 'PUT' : 'POST', headers: configRevisionHeader(), body: JSON.stringify(item) });
-    if(data.config) acceptConfig(data);
-    S.suppressStatsReloadUntil = Date.now() + 8000;
-    return data;
-  }finally{
-    S.admin.saving = false;
+function configInputValue(input){
+  return input.type === 'checkbox' ? input.checked : input.value;
+}
+function unchangedConfigInput(input, submitted){
+  const baseline = submitted.has(input) ? submitted.get(input)
+    : input.type === 'checkbox' ? input.defaultChecked : input.defaultValue;
+  return !input.validity.badInput && configInputValue(input) === baseline;
+}
+// Mark the saved values as the new baseline while retaining typing, focus and caret.
+function rebaseConfigEditor(item, submitted){
+  for(const field of activeConfigDef().fields){
+    const input = $('configForm').elements.namedItem(field.name);
+    const checkbox = input.type === 'checkbox';
+    const saved = checkbox ? !!item[field.name] : String(item[field.name] ?? field.default ?? '');
+    const updateValue = submitted && unchangedConfigInput(input, submitted);
+    const value = updateValue ? saved : configInputValue(input);
+    const badInput = input.validity.badInput;
+    input[checkbox ? 'defaultChecked' : 'defaultValue'] = saved;
+    if(!badInput && value !== configInputValue(input)) input[checkbox ? 'checked' : 'value'] = value;
   }
 }
-async function deleteConfigItem(key, index){
-  S.admin.saving = true;
-  S.suppressStatsReloadUntil = Date.now() + 8000;
+async function writeConfigItem(remove){
+  if(S.admin.saving) return;
+  const key = S.admin.selectedType, index = S.admin.selectedIndex;
+  const def = activeConfigDef();
+  const item = remove ? configItems()[index] : formConfigItem();
+  if(remove && (!item || !confirm(`删除${def.label} ${def.title(item, index)}？`))) return;
+  const inputs = () => Array.from($('configFields').querySelectorAll('input, textarea'));
+  const submitted = new Map(inputs().map(input => [input, configInputValue(input)]));
+  const query = activeConfigQuery();
+  setConfigSaving(true);
   try{
-    const data = await api(configItemPath(key, index), { method:'DELETE', headers: configRevisionHeader() });
+    const data = await api(configItemPath(key, index), {
+      method: remove ? 'DELETE' : index >= 0 ? 'PUT' : 'POST',
+      headers: configRevisionHeader(), body: remove ? undefined : JSON.stringify(item)
+    });
     if(data.config) acceptConfig(data);
-    S.suppressStatsReloadUntil = Date.now() + 8000;
-    return data;
+    if(S.admin.selectedType === key){
+      const sameRecord = S.admin.selectedIndex === index && (index >= 0 || submitted.has(inputs()[0]));
+      if(remove && S.admin.selectedIndex > index) S.admin.selectedIndex--;
+      if(sameRecord){
+        if(remove){
+          S.admin.selectedIndex = -1;
+          if(inputs().every(input => unchangedConfigInput(input, submitted))) renderConfigEditor();
+          else rebaseConfigEditor({}, null);
+        }else{
+          if(index < 0){
+            S.admin.selectedIndex = configItems().length - 1;
+            if(activeConfigQuery() === query) S.admin.queries[key] = '';
+          }
+          rebaseConfigEditor(configItems()[S.admin.selectedIndex] || item, submitted);
+        }
+      }
+      renderConfigList();
+    }
+    setAdminStatus(def.label + (remove ? '配置已删除并重载。' : '配置已保存并重载。'), 'ok');
+  }catch(err){
+    setAdminStatus((remove ? '删除失败：' : '保存失败：') + err.message, 'err');
   }finally{
-    S.admin.saving = false;
+    setConfigSaving(false);
   }
 }
 async function resetServerTraffic(index){
+  if(S.admin.saving) return;
   const server = configItems()[index];
   if(!server) return setAdminStatus('请先选择要重置月流量的节点。', 'err');
   const title = server.name || server.username || '未命名节点';
   if(!confirm(`将节点 ${title} 的月流量重置为 0？`)) return;
-  S.admin.saving = true;
-  S.suppressStatsReloadUntil = Date.now() + 10000;
-  renderConfigEditor(server);
+  setConfigSaving(true);
   try{
     const data = await api(`/api/servers/${encodeURIComponent(server.username)}/reset-traffic`, { method:'POST', headers: configRevisionHeader() });
     const beforeIn = humanMinMBFromB(data.stats?.month_in_before || 0);
@@ -1266,9 +1386,7 @@ async function resetServerTraffic(index){
   }catch(err){
     setAdminStatus('重置月流量失败：' + err.message, 'err');
   }finally{
-    S.admin.saving = false;
-    S.suppressStatsReloadUntil = Date.now() + 8000;
-    renderConfigEditor(configItems()[S.admin.selectedIndex]);
+    setConfigSaving(false);
   }
 }
 function bindAdmin(){
@@ -1312,36 +1430,11 @@ function bindAdmin(){
     try{ await api('/api/reload', { method:'POST' }); setAdminStatus('配置重载已触发。', 'ok'); }
     catch(err){ setAdminStatus('重载失败：' + err.message, 'err'); }
   });
-  $('configForm').addEventListener('submit', async e => {
+  $('configForm').addEventListener('submit', e => {
     e.preventDefault();
-    const def = activeConfigDef();
-    const key = S.admin.selectedType;
-    const item = formConfigItem();
-    const index = S.admin.selectedIndex;
-    try{
-      await saveConfigItem(key, index, item);
-      if(index < 0) S.admin.queries[key] = '';
-      S.admin.selectedIndex = index >= 0 ? index : configItems().length - 1;
-      renderConfigList();
-      renderConfigEditor(configItems()[S.admin.selectedIndex]);
-      setAdminStatus(`${def.label}配置已保存并重载。`, 'ok');
-    }catch(err){ setAdminStatus('保存失败：' + err.message, 'err'); }
+    writeConfigItem(false);
   });
-  $('deleteConfigItemBtn').addEventListener('click', async () => {
-    const def = activeConfigDef();
-    const key = S.admin.selectedType;
-    const index = S.admin.selectedIndex;
-    if(index < 0) return setAdminStatus(`请先选择要删除的${def.label}。`, 'err');
-    const item = configItems()[index];
-    if(!confirm(`删除${def.label} ${def.title(item, index)}？`)) return;
-    try{
-      await deleteConfigItem(key, index);
-      S.admin.selectedIndex = -1;
-      renderConfigList();
-      renderConfigEditor();
-      setAdminStatus(`${def.label}配置已删除并重载。`, 'ok');
-    }catch(err){ setAdminStatus('删除失败：' + err.message, 'err'); }
-  });
+  $('deleteConfigItemBtn').addEventListener('click', () => writeConfigItem(true));
 }
 
 $('detailClose').addEventListener('click', closeDetail);

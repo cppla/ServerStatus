@@ -1,3 +1,4 @@
+html:has(#panel-monitors.active) { scroll-padding-top: calc(var(--sm-topbar-height, 0px) + 8px); }
 .wrapper:has(#panel-monitors.active) {
   max-width: 1200px;
   margin-block: 23px 0;
@@ -55,6 +56,7 @@ body.light #panel-monitors {
 .sm-map-pane .smgeo-stage { border-radius: 0; }
 .sm-units { font-size: 11px; color: var(--sm-muted); }
 .sm-regions-scroll { overflow-x: auto; overscroll-behavior-x: contain; }
+#smRegionTable { min-width: calc(172px + var(--sm-target-count, 2) * 64px); }
 .sm-region-grid {
   display: grid; align-items: center;
   grid-template-columns: minmax(90px, 1.5fr) minmax(31px, .45fr) repeat(var(--sm-target-count,2), minmax(45px, .7fr));
@@ -68,7 +70,7 @@ body.light #panel-monitors {
 .sm-region-head > span, .sm-region-name > span { min-width: 0; overflow-wrap: anywhere; }
 #smRegions button {
   border: none; border-bottom: 1px solid var(--sm-hairline);
-  color: var(--text); background: transparent; min-height: 32px;
+  color: var(--text); background: var(--bg-alt); min-height: 32px;
   font: 500 13px/1.35 var(--font); font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
@@ -145,7 +147,16 @@ body.light #panel-monitors {
   .sm-overview { grid-template-columns: minmax(0,1fr); gap: 10px; }
   .sm-section-head, .sm-list-card .sm-section-head { min-height: 39px; padding-block: 8px; }
   .sm-section-head h2 { font-size: 14px; }
-  .sm-region-grid { grid-template-columns: minmax(78px,1.4fr) minmax(27px,.45fr) repeat(var(--sm-target-count,2),minmax(42px,.8fr)); gap: 6px; }
+  #smRegionTable { min-width: calc(124px + var(--sm-target-count, 2) * 56px); }
+  .sm-region-grid {
+    grid-template-columns: minmax(90px,1.4fr) minmax(24px,.45fr) repeat(var(--sm-target-count,2),minmax(44px,.8fr));
+    gap: 6px; padding-inline-start: 0;
+  }
+  .sm-region-head > :first-child, .sm-region-name {
+    position: sticky; inset-inline-start: 0; z-index: 1;
+    align-self: stretch; display: flex; align-items: center;
+    padding-inline-start: var(--sm-inset); background: inherit;
+  }
   .sm-region-head { min-height: 25px; }
   #smRegions button { min-height: 36px; font-size: 12px; }
   .sm-region-name { gap: 7px; }
@@ -192,7 +203,7 @@ body.light #panel-monitors {
 #smHitStats[data-empty=true] { color: var(--sm-muted); }
 #smRegions button:not(:disabled) .sm-region-count { color: var(--sm-match-ink); font-weight: 650; }
 #smRegions button:disabled { opacity: .63; cursor: default; }
-#smRegions button:disabled:hover { background: transparent; }
+#smRegions button:disabled:hover { background: var(--bg-alt); }
 #smRange .smr-plot::before {
   content: "";
   position: absolute;

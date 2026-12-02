@@ -34,9 +34,14 @@ class NetworkObservationTests(unittest.TestCase):
                 raise FileNotFoundError(path)
             return io.StringIO('DEVTYPE=vlan\n' if '/customer/' in path else 'INTERFACE=eth0\n')
 
+        def list_devices(path):
+            if path == '/sys/class/net/customer':
+                return ['lower_eth0']
+            raise FileNotFoundError(path)
+
         for client in self.clients:
             with mock.patch.object(sys, 'platform', 'linux'), mock.patch('builtins.open', side_effect=open_info), \
-                    mock.patch.object(client['os'], 'listdir', return_value=['lower_eth0']):
+                    mock.patch.object(client['os'], 'listdir', side_effect=list_devices):
                 self.assertEqual(client['counted_interfaces']({'customer', 'eth0'}), {'eth0'})
 
     def test_bond_members_are_suppressed_only_if_the_master_is_counted(self):
@@ -47,11 +52,53 @@ class NetworkObservationTests(unittest.TestCase):
                 return io.StringIO('eth1 eth2\n')
             raise FileNotFoundError(path)
 
+        def list_devices(path):
+            if path == '/proc/net/bonding':
+                return ['wan']
+            raise FileNotFoundError(path)
+
         for client in self.clients:
             with mock.patch.object(sys, 'platform', 'linux'), mock.patch('builtins.open', side_effect=open_info), \
-                    mock.patch.object(client['os'], 'listdir', return_value=['wan']):
+                    mock.patch.object(client['os'], 'listdir', side_effect=list_devices):
                 self.assertEqual(client['counted_interfaces']({'wan', 'eth1', 'eth2', 'wan.42'}), {'wan'})
                 self.assertEqual(client['counted_interfaces']({'eth1', 'eth2'}), {'eth1', 'eth2'})
+
+    def test_bridge_deduplicates_only_when_every_port_is_covered(self):
+        ports = {
+            'br0': ['eth0', 'eth1'], 'brsingle': ['eth0'], 'brmixed': ['eth0', 'veth123'],
+            'brhidden': ['veth123'], 'brbond': ['uplink.42'], 'vmbr0': ['eth1'],
+            'vmbr1': ['eth1', 'veth123'], 'brempty': [],
+        }
+
+        def list_devices(path):
+            if path.endswith('/brif') and path.split('/')[-2] in ports:
+                return ports[path.split('/')[-2]]
+            if path == '/proc/net/bonding':
+                return ['uplink']
+            raise FileNotFoundError(path)
+
+        def open_info(path):
+            if path == '/proc/net/vlan/config':
+                return io.StringIO('uplink.42 | 42 | uplink\ntenant | 20 | vmbr0\nother | 21 | vmbr1\n')
+            if path == '/sys/class/net/uplink/bonding/slaves':
+                return io.StringIO('enp2s0 enp3s0\n')
+            raise FileNotFoundError(path)
+
+        for client in self.clients:
+            with mock.patch.object(sys, 'platform', 'linux'), mock.patch('builtins.open', side_effect=open_info), \
+                    mock.patch.object(client['os'], 'listdir', side_effect=list_devices):
+                counted = client['counted_interfaces']
+                self.assertEqual(counted({'br0', 'eth0', 'eth1', 'veth123', 'lo'}), {'eth0', 'eth1'})
+                self.assertEqual(counted({'brsingle', 'eth0'}), {'eth0'})
+                self.assertEqual(counted({'br0', 'eth0'}), {'br0', 'eth0'})
+                self.assertEqual(counted({'brmixed', 'eth0', 'veth123'}), {'brmixed', 'eth0'})
+                self.assertEqual(counted({'brhidden', 'veth123'}), {'brhidden'})
+                self.assertEqual(counted({'brempty', 'eth0'}), {'brempty', 'eth0'})
+                self.assertEqual(counted({'brbond', 'uplink.42', 'uplink', 'enp2s0', 'enp3s0'}), {'uplink'})
+                self.assertEqual(counted({'tenant', 'vmbr0', 'eth1'}), {'eth1'})
+                self.assertEqual(counted({'tenant', 'vmbr0'}), {'tenant'})
+                self.assertEqual(counted({'other', 'vmbr1', 'eth1', 'veth123'}), {'other', 'eth1'})
+                self.assertEqual(counted({'br-test', 'veth123', 'eth0'}), {'eth0'})
 
     def test_speed_ignores_history_of_new_and_reappearing_interfaces(self):
         for client in self.clients:

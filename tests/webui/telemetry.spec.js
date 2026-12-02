@@ -8,6 +8,28 @@ async function openWithStats(page, servers) {
   await page.goto('/');
 }
 
+test('host search recognizes the same region across flags, country codes and names', async ({ page }) => {
+  const locations = ['🇯🇵', '🇯🇵 东京', 'JP', '日本', 'Japan', '🇸🇬', 'Singapore', 'SG', '英国', 'UK', '东京机房', '首尔'];
+  const servers = locations.map((location, index) => ({name:'node-' + index, location}));
+  await openWithStats(page, servers);
+  const search = page.locator('#serverSearch');
+  const names = page.locator('#serversBody .node-name');
+  const japan = servers.slice(0, 5).map(s => s.name);
+  for (const query of ['日本', 'jp', '🇯🇵', 'Japan']) {
+    await search.fill(query);
+    await expect(names).toHaveText(japan);
+  }
+  await search.fill('🇯🇵 东京');
+  await expect(names).toHaveText(['node-1']);
+  await search.fill('东京');
+  await expect(names).toHaveText(['node-1', 'node-10']);
+  await search.fill('🇬🇧');
+  await expect(names).toHaveText(['node-8', 'node-9']);
+  await page.setViewportSize({width:390, height:844});
+  await search.fill('日本');
+  await expect(page.locator('#serversCards .node-name')).toHaveText(japan);
+});
+
 for (const legacy of [false, true]) {
   test(`node details keep their history after reordering a ${legacy ? 'legacy' : 'current'} snapshot`, async ({ page }) => {
     const a = { name: '同名', host: 'host-A', location: 'SG', type: 'kvm', online4: true, load_1: 1 };
@@ -102,6 +124,33 @@ test('node details show the reported traffic period for both directions across u
   await page.evaluate(() => fetchData());
   await expect(period('最近账期起算日')).toHaveText('未提供');
 });
+
+for (const width of [1280, 390]) {
+  test(`only flagged node details request a billing review at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const node = { name: 'billing-node', online4: true };
+    await openWithStats(page, [node]);
+    await page.locator('button.node-name:visible').click();
+    const note = page.getByRole('dialog').getByRole('note');
+    await expect(note).toHaveCount(0);
+
+    node.traffic_needs_review = true;
+    await page.evaluate(() => fetchData());
+    await expect(note).toContainText('计费前请核对出口记录');
+    for (const selector of ['#serversBody', '#serversCards', '#overviewCards']) {
+      await expect(page.locator(selector)).not.toContainText('待核对');
+    }
+    node.online4 = false;
+    await page.evaluate(() => fetchData());
+    await expect(note).toBeVisible();
+
+    for (const cleared of [false, 'true']) {
+      node.traffic_needs_review = cleared;
+      await page.evaluate(() => fetchData());
+      await expect(note).toHaveCount(0);
+    }
+  });
+}
 
 function serviceValues(page, name) {
   const table = page.locator('#smList');

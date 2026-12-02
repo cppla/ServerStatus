@@ -37,31 +37,59 @@ func TestTrafficCounterPeriodsAndPartialReports(t *testing.T) {
 	at := time.Date(2026, time.December, 17, 0, 2, 0, 0, time.UTC)
 	period := trafficPeriodStart(at, 18)
 	in, out := trafficCounter{}, trafficCounter{}
-	in.update(100, 100, period, at)
-	out.update(500, 100, period, at)
-	in.update(200, 110, period, at)
-	out.update(50, 110, period, at)
+	in.update(100, 100, period, at, nil)
+	out.update(500, 100, period, at, nil)
+	in.update(200, 110, period, at, nil)
+	out.update(50, 110, period, at, nil)
 	if in.Used != 100 || out.Used != 0 || out.Last != 50 {
 		t.Fatalf("single-direction rollback: in=%+v out=%+v", in, out)
 	}
 	period = trafficPeriodStart(at.AddDate(0, 0, 1), 18)
-	in.update(0, 150, period, at)
-	out.update(-1, 150, period, at)
+	in.update(0, 150, period, at, nil)
+	out.update(-1, 150, period, at, nil)
 	if in.Period != "2026-12-18" || out.Period != "2026-11-18" {
 		t.Fatalf("only the reported direction should advance: %+v %+v", in, out)
 	}
-	in.update(25, 160, period, at)
-	out.update(800, 160, period, at)
-	if in.Used != 25 || out.Used != 0 || out.Last != 800 || out.Period != in.Period {
+	in.update(25, 160, period, at, nil)
+	out.update(800, 160, period, at, nil)
+	if in.Used != 25 || out.Used != 750 || out.Last != 800 || out.Period != in.Period {
 		t.Fatalf("zero and missing samples established wrong usage: %+v %+v", in, out)
 	}
-	in.update(30, 165, trafficPeriodStart(at.AddDate(0, 0, 2), 10), at)
+	in.update(30, 165, trafficPeriodStart(at.AddDate(0, 0, 2), 10), at, nil)
 	if in.Used != 30 || in.Period != "2026-12-18" {
 		t.Fatalf("older billing date caused a second reset: %+v", in)
 	}
-	in.update(40, 200, trafficPeriodStart(at.AddDate(0, 1, 0), 10), at)
-	if in.Used != 0 || in.Period != "2027-01-10" {
+	in.update(40, 200, trafficPeriodStart(at.AddDate(0, 1, 0), 10), at, nil)
+	if in.Used != 10 || in.Period != "2027-01-10" {
 		t.Fatalf("new billing day did not take effect: %+v", in)
+	}
+}
+
+func TestCustomBillingPeriodCreditsIntervalOnce(t *testing.T) {
+	const gb int64 = 1_000_000_000
+	zone := time.FixedZone("UTC+8", 8*60*60)
+	boundary := time.Date(2027, time.January, 18, 0, 0, 0, 0, zone)
+	var counter trafficCounter
+	check := func(at time.Time, raw, usage int64, period string) {
+		t.Helper()
+		counter.update(raw*gb, 0, trafficPeriodStart(at, 18), at, nil)
+		if counter.Period != period || counter.Used != usage*gb {
+			t.Fatalf("sample %d GB at %s: got %d bytes in %s, want %d GB in %s",
+				raw, at, counter.Used, counter.Period, usage, period)
+		}
+	}
+	check(boundary.Add(-time.Hour), 990, 0, "2026-12-18")
+	check(boundary.Add(-time.Second), 1000, 10, "2026-12-18")
+	check(boundary, 1012, 12, "2027-01-18")
+	check(boundary.Add(time.Second), 1012, 12, "2027-01-18")
+	check(boundary.Add(time.Minute), 1015, 15, "2027-01-18")
+	check(boundary.AddDate(0, 3, 0), 1022, 7, "2027-04-18")
+
+	var zero trafficCounter
+	zero.update(0, 0, "2026-12-18", boundary.Add(-time.Second), nil)
+	zero.update(gb, 0, "2027-01-18", boundary, nil)
+	if zero.Used != gb {
+		t.Fatalf("first observed zero was not used as the previous reading: %+v", zero)
 	}
 }
 
@@ -125,10 +153,10 @@ func TestTrafficPeriodSurvivesMissingFirstReport(t *testing.T) {
 					}
 				}
 				report(950, 2000)
-				check(boundary.Format(time.DateOnly), 950, 2000)
+				check(boundary.Format(time.DateOnly), 900, 1900)
 				time.Sleep(time.Minute)
 				report(960, 2030)
-				check(boundary.Format(time.DateOnly), 950, 2000)
+				check(boundary.Format(time.DateOnly), 900, 1900)
 				if _, err := app.ResetTraffic("s01"); err != nil {
 					t.Fatal(err)
 				}
@@ -436,12 +464,68 @@ func TestLegacyTrafficPeriodUsesSavedTimestamp(t *testing.T) {
 			}
 			app.updateAgent("s01", id, AgentStats{NetworkIn: 950, NetworkOut: 2000})
 			got := app.SnapshotStats()["servers"].([]any)[0].(map[string]any)
-			wantIn, wantOut := int64(950), int64(2000)
+			wantIn, wantOut := int64(950), int64(500)
 			if scenario != "previous" {
 				wantIn, wantOut = 100, 0
+			} else if got["traffic_needs_review"] != true {
+				t.Fatal("a legacy row missing the last inbound reading requires review")
 			}
 			if got["last_network_in"] != wantIn || got["last_network_out"] != wantOut {
 				t.Fatalf("expected migrated baseline %d/%d, got %#v", wantIn, wantOut, got)
+			}
+		})
+	}
+}
+
+func TestLegacyBillingReadingsPersistUntilNextReport(t *testing.T) {
+	at := time.Now().AddDate(0, 0, -40)
+	public := func(online bool, in, lastIn, out, lastOut any) map[string]any {
+		return map[string]any{"updated": at.Unix(), "servers": []any{map[string]any{
+			"name": "node1", "type": "kvm", "host": "host1", "location": "CN",
+			"online4": online, "network_in": in, "last_network_in": lastIn,
+			"network_out": out, "last_network_out": lastOut,
+		}}}
+	}
+	// An older migration stored a real reading and an opening offset identically.
+	private := map[string]any{"node_state": map[string]any{trafficNodeID("s01"): map[string]any{
+		"in": map[string]any{"last": 100, "used": 0, "period": trafficPeriodStart(at, 1)},
+	}}}
+	for _, tt := range []struct {
+		name                string
+		snapshot            map[string]any
+		wantIn, wantOut     int64
+		reviewIn, reviewOut bool
+	}{
+		{"online-zero-and-null", public(true, 0, 0, nil, 150), 900, 0, false, true},
+		{"offline-placeholders", public(false, 0, 0, 0, 150), 0, 0, false, true},
+		{"unattributed-private-last", private, 0, 0, true, false},
+		{"observed-public-last-equals-offset", public(true, 100, 100, 150, 150), 800, 600, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newTestApp(t, minimalTestConfig())
+			if err := writeStatsFile(app.opts.StatsPath, tt.snapshot); err != nil {
+				t.Fatal(err)
+			}
+			app.restorePersistentState()
+			app.Close() // Save in the current format before any agent reconnects.
+			restarted, err := NewApp(app.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restarted.Close()
+			id, _, apiErr := restarted.connectAgent("s01", "secret", nil, 4)
+			if apiErr != nil {
+				t.Fatal(apiErr)
+			}
+			restarted.updateAgent("s01", id, AgentStats{NetworkIn: 900, NetworkOut: 750})
+			node := restarted.nodes["s01"]
+			if node.TrafficIn.Used != tt.wantIn || node.TrafficOut.Used != tt.wantOut ||
+				node.TrafficIn.NeedsReview != tt.reviewIn || node.TrafficOut.NeedsReview != tt.reviewOut {
+				t.Fatalf("after restart: in=%+v out=%+v", node.TrafficIn, node.TrafficOut)
+			}
+			restarted.updateAgent("s01", id, AgentStats{NetworkIn: 920, NetworkOut: 760})
+			if node.TrafficIn.Used != tt.wantIn+20 || node.TrafficOut.Used != tt.wantOut+10 {
+				t.Fatalf("subsequent increments: in=%+v out=%+v", node.TrafficIn, node.TrafficOut)
 			}
 		})
 	}

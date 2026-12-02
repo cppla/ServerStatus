@@ -66,7 +66,7 @@
       const next = active && direction === 1 ? '降序' : '升序';
       button.title = `按${button.firstChild.textContent}${next}排列`;
     }
-    const fragment = document.createDocumentFragment();
+    const rows = [];
     for (const row of [...view.rows].sort((a, b) => compare(a, b, selected, direction))) {
       const tr = element('tr');
       tr.dataset.key = row.id;
@@ -78,7 +78,7 @@
       }
       tr.append(name, textCell('td', 'sml-region', row.regionName));
       for (const target of view.targets) tr.append(valueCell(row, target, view.bandFor));
-      fragment.append(tr);
+      rows.push(tr);
     }
     if (!view.rows.length) {
       const tr = element('tr');
@@ -89,9 +89,9 @@
       const cell = element('td', 'sml-empty', message);
       cell.colSpan = view.buttons.size;
       tr.append(cell);
-      fragment.append(tr);
+      rows.push(tr);
     }
-    view.body.replaceChildren(fragment);
+    updateDisplayRows(view.body, rows);
   }
 
   function headers(view, targets) {

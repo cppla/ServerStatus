@@ -186,6 +186,9 @@ func (a *App) saveConfigLocked(doc ConfigDocument) (configSnapshot, *APIError) {
 	if apiErr != nil {
 		return configSnapshot{}, apiErr
 	}
+	if apiErr := validateMonitorEdits(a.document, normalized); apiErr != nil {
+		return configSnapshot{}, apiErr
+	}
 	if err := writeConfig(a.opts.ConfigPath, normalized); err != nil {
 		return configSnapshot{}, &APIError{Status: 500, Message: "config could not be written", Details: map[string]any{"error": err.Error()}}
 	}
@@ -202,6 +205,9 @@ func (a *App) ReloadConfig() *APIError {
 			return apiErr
 		}
 		return &APIError{Status: 500, Message: "config could not be reloaded", Details: map[string]any{"error": err.Error()}}
+	}
+	if apiErr := validateMonitorEdits(a.document, doc); apiErr != nil {
+		return apiErr
 	}
 	a.applyValidatedConfig(doc, runtime, true)
 	return nil
@@ -368,6 +374,11 @@ func (a *App) snapshotStatsLocked(runtime RuntimeConfig, persist bool) map[strin
 			"last_network_in": node.TrafficIn.Last - monthIn, "last_network_out": node.TrafficOut.Last - monthOut,
 			"traffic_period_in": node.TrafficIn.Period, "traffic_period_out": node.TrafficOut.Period,
 		}
+		if node.TrafficIn.Unavailable || node.TrafficOut.Unavailable ||
+			(node.TrafficIn.NeedsReview && period <= node.TrafficIn.Period) ||
+			(node.TrafficOut.NeedsReview && period <= node.TrafficOut.Period) {
+			base["traffic_needs_review"] = true
+		}
 		if node.Connected && node.HasUpdate {
 			s := node.Stats
 			if len(s.missingMetrics) > 0 {
@@ -435,31 +446,43 @@ func trafficPeriodStart(at time.Time, monthStart int) string {
 }
 
 type trafficCounter struct {
-	Last       int64     `json:"last"`
-	Used       int64     `json:"used"`
-	Period     string    `json:"period"`
-	Uptime     int64     `json:"uptime,omitempty"`
-	ObservedAt time.Time `json:"observed_at,omitzero"`
+	Last        int64             `json:"last"`
+	Used        int64             `json:"used"`
+	Period      string            `json:"period"`
+	Uptime      int64             `json:"uptime,omitempty"`
+	ObservedAt  time.Time         `json:"observed_at,omitzero"`
+	Interfaces  *interfaceReading `json:"interfaces,omitempty"`
+	NeedsReview bool              `json:"needs_review,omitempty"`
+	Unavailable bool              `json:"unavailable,omitempty"`
+	// Until the first live report, remember what the old public row provided.
+	LegacySource string `json:"legacy_source,omitempty"`
 }
 
-func (b *trafficCounter) update(current, uptime int64, period string, now time.Time) {
+func (b *trafficCounter) update(current, uptime int64, period string, now time.Time, interfaces *interfaceReading) {
 	if current < 0 {
 		return
 	}
-	if b.Period == "" && (b.Last > 0 || b.Used > 0) {
-		// Preserve an undated legacy record in the first observed period.
-		b.Period = period
+	hasPrevious := b.Period != "" || b.Last > 0 || b.Used > 0
+	rollover := b.Period != "" && period > b.Period
+	if rollover {
+		// Only the interval ending with this report belongs on the new bill.
+		// Earlier migrations saved both an opening offset and an actual reading
+		// in Last. Without an observation or recorded usage these are ambiguous.
+		unknownLast := b.LegacySource == "baseline" || (b.LegacySource == "" && b.ObservedAt.IsZero() && b.Last > 0 && b.Used == 0)
+		b.Used = 0
+		b.NeedsReview = unknownLast
+		hasPrevious = !unknownLast
 	}
-	if period > b.Period {
-		b.Used, b.Period = 0, period
-	} else {
-		delta := max64(0, current-b.Last)
-		if b.rebooted(current, uptime, now) {
-			delta = current
-		}
+	if hasPrevious {
+		delta, review := b.interval(current, uptime, now, interfaces)
 		b.Used += min(delta, math.MaxInt64-b.Used)
+		b.NeedsReview = b.NeedsReview || review
 	}
+	b.Period = max(b.Period, period)
 	b.Last, b.Uptime, b.ObservedAt = current, uptime, now
+	b.Interfaces = interfaces
+	b.Unavailable = false
+	b.LegacySource = ""
 }
 
 func (b trafficCounter) rebooted(current, uptime int64, now time.Time) bool {
@@ -503,18 +526,31 @@ func trafficNodeID(username string) string {
 }
 
 func legacyTrafficCounter(saved map[string]any, direction, legacyPeriod string) trafficCounter {
-	value, hasBaseline := saved["last_network_"+direction]
-	baseline := anyInt64(value)
-	b := trafficCounter{Last: max64(0, baseline), Period: anyString(saved["traffic_period_"+direction])}
-	if raw, ok := saved["network_"+direction]; ok {
-		if reading := anyInt64(raw); reading > 0 || (reading == 0 && baseline <= 0) {
-			b.Last = reading
-			if hasBaseline {
+	baseline, hasBaseline := snapshotInt64(saved["last_network_"+direction])
+	reading, hasReading := snapshotInt64(saved["network_"+direction])
+	period := anyString(saved["traffic_period_"+direction])
+	if reading == 0 {
+		// Offline and never-reported public rows can contain zero placeholders.
+		hasReading = hasReading && baseline <= 0 && (period != "" || saved["online4"] == true || saved["online6"] == true)
+	} else if reading < 0 {
+		hasReading = false
+	}
+	if !hasBaseline && !hasReading {
+		return trafficCounter{}
+	}
+	b := trafficCounter{Last: max64(0, baseline), Period: period, LegacySource: "baseline"}
+	if hasReading {
+		b.LegacySource = "reading"
+		b.Last = reading
+		if hasBaseline {
+			if baseline < reading-math.MaxInt64 {
+				b.Used = math.MaxInt64
+			} else {
 				b.Used = max64(0, reading-baseline)
 			}
 		}
 	}
-	if b.Period == "" && (b.Last > 0 || baseline != 0) {
+	if b.Period == "" && (hasReading || baseline != 0) {
 		b.Period = legacyPeriod
 	}
 	return b
@@ -608,7 +644,7 @@ func (a *App) restorePersistentState() {
 		}
 		node, saved := matches[0], rows[key][0]
 		legacyPeriod := ""
-		if updated := anyInt64(previous.Updated); updated > 0 {
+		if updated, ok := snapshotInt64(previous.Updated); ok && updated > 0 {
 			legacyPeriod = trafficPeriodStart(time.Unix(updated, 0), node.Config.MonthStart)
 		}
 		node.TrafficIn = legacyTrafficCounter(saved, "in", legacyPeriod)
@@ -624,22 +660,22 @@ func anyString(value any) string {
 	return fmt.Sprint(value)
 }
 
-func anyInt64(value any) int64 {
+func snapshotInt64(value any) (int64, bool) {
 	switch number := value.(type) {
 	case json.Number:
-		parsed, _ := number.Int64()
-		return parsed
+		parsed, err := number.Int64()
+		return parsed, err == nil
 	case float64:
-		return int64(number)
+		return int64(number), number == math.Trunc(number) && number >= math.MinInt64 && number < float64(math.MaxInt64)
 	case int64:
-		return number
+		return number, true
 	case int:
-		return int64(number)
+		return int64(number), true
 	case string:
-		parsed, _ := strconv.ParseInt(number, 10, 64)
-		return parsed
+		parsed, err := strconv.ParseInt(number, 10, 64)
+		return parsed, err == nil
 	default:
-		return 0
+		return 0, false
 	}
 }
 
@@ -670,13 +706,13 @@ func (a *App) resetTraffic(username, expectedRevision string) (map[string]any, *
 	period := trafficPeriodStart(time.Now(), node.Config.MonthStart)
 	monthIn, monthOut := node.TrafficIn.usage(period), node.TrafficOut.usage(period)
 	previousIn, previousOut := node.TrafficIn.Last-monthIn, node.TrafficOut.Last-monthOut
-	oldIn, oldOut := node.TrafficIn.Used, node.TrafficOut.Used
+	oldIn, oldOut := node.TrafficIn, node.TrafficOut
 	networkIn, networkOut := node.Stats.NetworkIn, node.Stats.NetworkOut
 	if networkIn >= 0 {
-		node.TrafficIn.Used = 0
+		node.TrafficIn.Used, node.TrafficIn.NeedsReview = 0, false
 	}
 	if networkOut >= 0 {
-		node.TrafficOut.Used = 0
+		node.TrafficOut.Used, node.TrafficOut.NeedsReview = 0, false
 	}
 	baselineIn := node.TrafficIn.Last - node.TrafficIn.usage(period)
 	baselineOut := node.TrafficOut.Last - node.TrafficOut.usage(period)
@@ -686,7 +722,7 @@ func (a *App) resetTraffic(username, expectedRevision string) (map[string]any, *
 		// A failed directory sync occurs after rename has replaced the file.
 		// Keep memory consistent with the visible file even in that case.
 		if !errors.Is(err, errDirectorySyncAfterRename) {
-			node.TrafficIn.Used, node.TrafficOut.Used = oldIn, oldOut
+			node.TrafficIn, node.TrafficOut = oldIn, oldOut
 		}
 		a.logger.Printf("write stats after traffic reset for %q: %v", username, err)
 		return nil, &APIError{Status: 500, Message: "traffic reset could not be persisted", Details: map[string]any{"error": err.Error()}}

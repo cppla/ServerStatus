@@ -91,9 +91,8 @@ func (s *AgentServer) handleConnection(conn net.Conn) {
 	fmt.Fprintf(&metadata, "You are connecting via: IPv%d\n", family)
 	for index, monitor := range monitors {
 		host := monitor.Host
-		// Older agents expect TCP monitor addresses as host:port on the wire.
-		if scheme, address, ok := strings.Cut(host, "://"); monitor.Type == "tcp" && ok && strings.EqualFold(scheme, "tcp") {
-			host = strings.TrimRight(address, "/")
+		if monitor.Type == "tcp" {
+			host = tcpMonitorAddress(host)
 		}
 		payload := map[string]any{"name": monitor.Name, "host": host, "interval": monitor.Interval, "type": monitor.Type, "monitor": index}
 		data, _ := json.Marshal(payload)
@@ -292,6 +291,8 @@ func (a *App) disconnectAgent(username string, conn net.Conn, connectionID uint6
 }
 
 func (a *App) updateAgent(username string, connectionID uint64, update AgentStats) bool {
+	in, out := update.interfaceReadings()
+	update.TrafficCounters, update.TrafficStandby = nil, nil
 	a.nodeMu.Lock()
 	node := a.nodes[username]
 	if node == nil || !node.Connected || node.ConnectionID != connectionID {
@@ -308,8 +309,14 @@ func (a *App) updateAgent(username string, connectionID uint64, update AgentStat
 	node.HasUpdate = true
 	node.LastUpdate = time.Now()
 	period := trafficPeriodStart(node.LastUpdate, node.Config.MonthStart)
-	node.TrafficIn.update(update.NetworkIn, update.Uptime, period, node.LastUpdate)
-	node.TrafficOut.update(update.NetworkOut, update.Uptime, period, node.LastUpdate)
+	node.TrafficIn.update(update.NetworkIn, update.Uptime, period, node.LastUpdate, in)
+	node.TrafficOut.update(update.NetworkOut, update.Uptime, period, node.LastUpdate, out)
+	if update.TrafficUnavailable {
+		node.TrafficIn.Unavailable, node.TrafficOut.Unavailable = true, true
+	}
+	if update.TrafficOverlap && update.NetworkIn >= 0 && update.NetworkOut >= 0 {
+		node.TrafficIn.NeedsReview, node.TrafficOut.NeedsReview = true, true
+	}
 	a.nodeMu.Unlock()
 	a.evaluateWatchdogs(username, false)
 	return true

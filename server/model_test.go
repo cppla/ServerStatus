@@ -91,6 +91,27 @@ func TestConfigValidationErrors(t *testing.T) {
 	}
 }
 
+func TestMonitorTargetFormats(t *testing.T) {
+	for _, tc := range []struct {
+		kind, target, field string
+	}{
+		{"tcp", "example.org:1", ""}, {"tcp", "127.0.0.1:65535", ""},
+		{"tcp", "TCP://[::1]:443/", ""}, {"tcp", "::1:443", ""},
+		{"http", "localhost/health", ""}, {"https", "[::1]:8443/status", ""},
+		{"https", "https://user:pass@example.org/a?b=c#d", ""},
+		{"htps", "example.org", "type"}, {"http", "/path", "host"},
+		{"tcp", "127.0.0.1", "host"}, {"tcp", ":80", "host"}, {"tcp", "127.0.0.1:0", "host"},
+		{"tcp", "127.0.0.1:65536", "host"}, {"http", "http://example.test:65536", "host"},
+		{"https", "https://[::1", "host"}, {"https", "example.test:abc", "host"},
+	} {
+		t.Run(tc.kind+" "+tc.target, func(t *testing.T) {
+			if field, message := monitorTargetError(tc.kind, tc.target); field != tc.field {
+				t.Fatalf("got error field %q, want %q: %s", field, tc.field, message)
+			}
+		})
+	}
+}
+
 func TestFormattingHelpers(t *testing.T) {
 	if got := formatUptime(90061); got != "1 天" {
 		t.Fatalf("formatUptime=%q", got)

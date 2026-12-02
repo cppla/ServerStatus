@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/expr-lang/expr/vm"
 )
@@ -102,6 +104,13 @@ type AgentStats struct {
 	OS             string      `json:"os"`
 	Online4        *bool       `json:"online4"`
 	Online6        *bool       `json:"online6"`
+
+	TrafficCounters    json.RawMessage `json:"traffic_counters,omitempty"`
+	TrafficStandby     json.RawMessage `json:"traffic_standby,omitempty"`
+	TrafficExplicit    bool            `json:"traffic_explicit,omitempty"`
+	TrafficUnavailable bool            `json:"traffic_unavailable,omitempty"`
+	TrafficOverlap     bool            `json:"traffic_overlap,omitempty"`
+	TrafficBootID      string          `json:"traffic_boot_id,omitempty"`
 }
 
 type APIError struct {
@@ -299,6 +308,98 @@ func buildRuntimeConfig(doc ConfigDocument) (RuntimeConfig, *APIError) {
 		runtime.Watchdogs = append(runtime.Watchdogs, compiled)
 	}
 	return runtime, nil
+}
+
+// Older clients need plain host:port in the handshake, also when the
+// configuration uses a tcp:// URL.
+func tcpMonitorAddress(target string) string {
+	if scheme, address, ok := strings.Cut(target, "://"); ok && strings.EqualFold(scheme, "tcp") {
+		return strings.TrimRight(address, "/")
+	}
+	return target
+}
+
+func monitorTargetError(kind, target string) (field, message string) {
+	var host, port string
+	switch kind {
+	case "tcp":
+		address := tcpMonitorAddress(target)
+		// Both official clients split at the last colon, accepting bare IPv6:port too.
+		colon := strings.LastIndexByte(address, ':')
+		if colon < 0 {
+			return "host", "TCP 监测地址必须包含主机和端口（1–65535）"
+		}
+		host, port = address[:colon], address[colon+1:]
+		// Python parses a TCP port with int(), which allows a leading plus.
+		port = strings.TrimPrefix(strings.TrimSpace(port), "+")
+	case "http", "https":
+		// HTTP(S) probes only connect to the host and port. Ignore credentials,
+		// path, query and fragment as the clients do.
+		if scheme, rest, ok := strings.Cut(target, "://"); ok {
+			if !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https") {
+				return "host", "HTTP 监测地址的协议必须是 http 或 https"
+			}
+			target = rest
+		}
+		if end := strings.IndexAny(target, "/?#"); end >= 0 {
+			target = target[:end]
+		}
+		if at := strings.LastIndexByte(target, '@'); at >= 0 {
+			target = target[at+1:]
+		}
+		if strings.HasPrefix(target, "[") {
+			end := strings.IndexByte(target, ']')
+			if end < 0 || (end+1 < len(target) && target[end+1] != ':') {
+				return "host", "监测地址中的 IPv6 主机格式无效"
+			}
+			host, port = target[:end+1], strings.TrimPrefix(target[end+1:], ":")
+		} else {
+			host, port, _ = strings.Cut(target, ":")
+		}
+	default:
+		return "type", "监测类型必须是 http、https 或 tcp"
+	}
+	bracketed := strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]")
+	if bracketed {
+		host = host[1 : len(host)-1]
+	}
+	if strings.ContainsAny(host, "[]:") || (bracketed && kind != "tcp") {
+		if addr, err := netip.ParseAddr(host); err != nil || !addr.Is6() {
+			return "host", "监测地址中的 IPv6 主机格式无效"
+		}
+	}
+	if host == "" || strings.ContainsAny(host, "/?#@") || strings.ContainsFunc(host, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return "host", "监测地址必须包含有效的主机名或 IP"
+	}
+	if port != "" || kind == "tcp" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return "host", "监测地址的端口必须是 1–65535 的整数"
+		}
+	}
+	return "", ""
+}
+
+func validateMonitorEdits(previous, next ConfigDocument) *APIError {
+	// Match normalized records, including duplicates, so legacy entries can
+	// survive unrelated edits or reordering without permitting new invalid ones.
+	existing := make(map[string]int)
+	for _, item := range previous["monitors"].([]any) {
+		record, _ := json.Marshal(item)
+		existing[string(record)]++
+	}
+	for index, raw := range next["monitors"].([]any) {
+		record, _ := json.Marshal(raw)
+		if key := string(record); existing[key] > 0 {
+			existing[key]--
+			continue
+		}
+		item := raw.(map[string]any)
+		if field, message := monitorTargetError(item["type"].(string), item["host"].(string)); field != "" {
+			return &APIError{Status: 400, Message: message, Details: map[string]any{"index": index, "field": field}}
+		}
+	}
+	return nil
 }
 
 func assignMonitorDisplayNames(monitors []MonitorConfig) {

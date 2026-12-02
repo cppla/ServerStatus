@@ -7,17 +7,11 @@ function formatServiceLatency(ms) {
 window.serviceMapPage = (() => {
   const node = id => document.getElementById(id);
   const panel = node('panel-monitors');
-  const regionNames = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
-  const names = { CN: '中国内地', HK: '中国香港', US: '美国', GB: '英国' };
-  const codeByName = new Map(Object.entries(names).map(([code, name]) => [name, code]));
-  for (const locale of ['zh-CN', 'en']) {
-    for (const style of ['long', 'short']) {
-      const labels = new Intl.DisplayNames(locale, { type: 'region', style });
-      for (const code of window.serviceGeo.regionCodes) {
-        codeByName.set(labels.of(code).toLowerCase(), code);
-      }
-    }
-  }
+  const topbar = document.querySelector('.topbar');
+  // The navigation wraps on narrow screens and can grow with the user's font size.
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty('--sm-topbar-height', topbar.offsetHeight + 'px');
+  }).observe(topbar);
   const bands = [
     { id: 'deep-green', max: 10, label: '≤10', description: '小于或等于 10 ms' },
     { id: 'green', max: 50, label: '10–50', description: '大于 10，至 50 ms' },
@@ -46,15 +40,6 @@ window.serviceMapPage = (() => {
       filterByRange();
     });
   } });
-
-  function region(location) {
-    const raw = String(location || '').trim();
-    const flag = raw.match(/\p{Regional_Indicator}{2}/u);
-    let id = codeByName.get(raw.toLowerCase());
-    if (flag) id = Array.from(flag[0], c => String.fromCharCode(c.codePointAt(0) - 0x1f1e6 + 65)).join('');
-    else if (!id && /^[a-z]{2}$/i.test(raw)) id = raw.toUpperCase();
-    return id ? [id, names[id] || regionNames.of(id)] : ['location-' + raw, raw || '位置未标注'];
-  }
 
   function median(values) {
     if (!values.length) return null;
@@ -167,7 +152,7 @@ window.serviceMapPage = (() => {
     drawSelection();
     if (mobile) {
       node('smListTitle').focus({ preventScroll: true });
-      const headerBottom = document.querySelector('.topbar').getBoundingClientRect().bottom;
+      const headerBottom = topbar.getBoundingClientRect().bottom;
       const listTop = node('smListCard').getBoundingClientRect().top;
       window.scrollBy(0, listTop - headerBottom - 8);
     }
@@ -177,7 +162,6 @@ window.serviceMapPage = (() => {
     const regions = node('smRegions');
     const table = node('smRegionTable');
     table.style.setProperty('--sm-target-count', targets.length || 1);
-    table.style.minWidth = targets.length > 2 ? (172 + targets.length * 64) + 'px' : '';
     node('smRegionHead').innerHTML = ['地区', '命中', ...targets].map(s => '<span>' + esc(s) + '</span>').join('');
     const existing = new Map(Array.from(regions.children, button => [button.dataset.region, button]));
     const ordered = groups.map(group => {
@@ -228,7 +212,7 @@ window.serviceMapPage = (() => {
     if (signature === frameSignature) return;
     const seen = new Set(configuredTargets);
     rows = servers.map((s, index) => {
-      const [regionId, regionName] = region(s.location);
+      const [regionId, regionName] = window.serviceGeo.region(s.location);
       const online = Boolean(s.online4 || s.online6);
       const readings = Object.create(null);
       for (const [name, value] of monitorReadings(s)) {
