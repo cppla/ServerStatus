@@ -40,6 +40,7 @@ jobs:
           sh -n tests/run-webui-server.sh
           sh -n tests/docker-smoke.sh
           bash -n status.sh
+          bash tests/native-status.sh
           node --check web/js/app.js
           node --check tests/webui/webui.spec.js
           node --check playwright.config.js

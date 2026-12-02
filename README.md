@@ -349,7 +349,9 @@ ADMIN_TOKEN='请替换为高强度随机字符串' \
 kill -HUP "$(pgrep -x serverstatus)"
 ```
 
-Systemd 示例位于 `service/status-server.service`。一键脚本 `status.sh` 也已切换到 Go 构建，但 Docker 仍是推荐部署方式。
+在使用 systemd 的 Linux 上，运行 `sudo bash status.sh s` 管理原生服务端，运行 `sudo bash status.sh c` 管理客户端。直接运行 `bash status.sh` 会打开客户端菜单。安装目录是 `/usr/local/ServerStatus`，两个组件可在同一台机器上分别管理。原生服务端需要能构建 `server/go.mod` 的 Go 工具链，当前最低为 Go 1.25.0。
+
+首次安装服务端会为 `s01` 生成随机密码，保存在 `server/config.json`。管理令牌保存在 `server/config.conf`。菜单 3 卸载服务端时会保留这两个文件和 `web/json` 中的月流量数据，重新安装时继续使用。只需更改面板显示名称时，请使用服务端菜单 7 中的“修改名称”。用户名同时用于探针登录和标识流量账本。
 
 ## 构建和测试
 

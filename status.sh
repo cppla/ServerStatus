@@ -1,953 +1,691 @@
 #!/usr/bin/env bash
-PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:~/bin
-export PATH
-
+# ServerStatus 原生 systemd 安装与管理
 sh_ver="2.0.2"
+install_dir=/usr/local/ServerStatus
+server_dir="$install_dir/server"
+client_dir="$install_dir/clients"
+web_dir="$install_dir/web"
+server_conf="$server_dir/config.json"
+server_env="$server_dir/config.conf"
+server_bin="$server_dir/serverstatus"
+client_script="$client_dir/client-linux.py"
+unit_dir=/usr/lib/systemd/system
+github_prefix=https://raw.githubusercontent.com/cppla/ServerStatus/main
+script_path=${BASH_SOURCE[0]}
 
-file="/usr/local/ServerStatus"
-web_file="/usr/local/ServerStatus/web"
-server_file="/usr/local/ServerStatus/server"
-server_conf="/usr/local/ServerStatus/server/config.json"
-server_conf_1="/usr/local/ServerStatus/server/config.conf"
-plugin_file="/usr/local/ServerStatus/plugin"
-client_file="/usr/local/ServerStatus/clients"
-service="/usr/lib/systemd/system"
-jq_file="${file}/jq"
-[[ ! -e ${jq_file} ]] && jq_file="/usr/bin/jq"
-
-github_prefix="https://raw.githubusercontent.com/cppla/ServerStatus/main"
-
-NAME="ServerStatus"
-Green_font_prefix="\033[32m" && Red_font_prefix="\033[31m" && Red_background_prefix="\033[41;37m" && Font_color_suffix="\033[0m"
-Info="${Green_font_prefix}[信息]${Font_color_suffix}"
-Error="${Red_font_prefix}[错误]${Font_color_suffix}"
-
-#检查系统
-check_sys() {
-  if [[ -f /etc/redhat-release ]]; then
-    release="centos"
-  elif grep -q -E -i "debian|ubuntu" /etc/issue; then
-    release="debian"
-  elif grep -q -E -i "centos|red hat|redhat" /etc/issue; then
-    release="centos"
-  elif grep -q -E -i "Arch|Manjaro" /etc/issue; then
-    release="archlinux"
-  elif grep -q -E -i "debian|ubuntu" /proc/version; then
-    release="debian"
-  elif grep -q -E -i "centos|red hat|redhat" /proc/version; then
-    release="centos"
-  else
-    echo -e "ServerStatus 暂不支持该Linux发行版"
-  fi
-  bit=$(uname -m)
+fail() {
+  printf '错误：%s\n' "$*" >&2
+  return 1
 }
 
-check_installed_server_status() {
-  [[ ! -x "${server_file}/serverstatus" ]] && echo -e "${Error} $NAME Go 服务端没有安装，请检查 !" && exit 1
+ask() {
+  local prompt=$1 default=${2:-} answer
+  printf '%s%s：' "$prompt" "${default:+ [$default]}" >&2
+  IFS= read -r answer || [[ -n $answer ]] || return 1
+  printf '%s\n' "${answer:-$default}"
 }
 
-check_installed_client_status() {
-  [[ ! -e "${client_file}/client-linux.py" ]] && echo -e "${Error} $NAME 客户端没有安装，请检查 !" && exit 1
-}
-
-Download_Server_Status_server() (
-  local staged source
-  mkdir -p "${server_file}" || return 1
-  staged=$(mktemp -d "${server_file}/.update.XXXXXX") || return 1
-  trap 'rm -rf -- "$staged"' EXIT
-  source="$staged/ServerStatus-main"
-  wget -O "$staged/main.zip" https://github.com/cppla/ServerStatus/archive/refs/heads/main.zip || return 1
-  unzip -q "$staged/main.zip" -d "$staged" || return 1
-  (cd "$source/server" && go build -trimpath -ldflags="-s -w -X main.version=${sh_ver}" -o "$staged/serverstatus" .) || return 1
-  chmod 0755 "$staged/serverstatus" || return 1
-  Download_Server_Status_Service server "$source/service/status-server.service" || return 1
-  mkdir -p "${web_file}/json" || return 1
-  if [[ ! -e "${server_conf}" ]]; then
-    install -m 0644 "$source/server/config.json" "${server_conf}" || return 1
-  fi
-  cp -a "$source/web/." "${web_file}/" || return 1
-  mv -f "$staged/serverstatus" "${server_file}/serverstatus"
-)
-
-Write_client_script() (
-  local script="${client_file}/client-linux.py" staged
-  mkdir -p "${client_file}" && staged=$(mktemp "${client_file}/.client-linux.XXXXXX") || return 1
-  trap 'rm -f "$staged"' EXIT
-  if [[ -f "${script}" ]]; then
-    cp -p "${script}" "${staged}" || return 1
-  else
-    chmod =rw "${staged}" || return 1
-  fi
-  if [[ $1 != set ]]; then
-    wget --no-check-certificate "${github_prefix}/clients/client-linux.py" -O "${staged}" || return 1
-  fi
-  Client_config "$1" "${staged}" || return 1
-  if [[ $1 != set ]]; then
-    Download_Server_Status_Service client || return 1
-  fi
-  mv -f "${staged}" "${script}"
-)
-
-Download_Server_Status_Service() (
-  local unit="status-$1.service" staged
-  staged=$(mktemp "${service}/.${unit}.XXXXXX") || return 1
-  trap 'rm -f -- "$staged"' EXIT
-  if [[ -n ${2:-} ]]; then
-    cp "$2" "$staged" || return 1
-  else
-    wget -O "$staged" "${github_prefix}/service/$unit" || return 1
-  fi
-  [[ -s "$staged" ]] || { echo -e "${Error} $unit 为空"; return 1; }
-  chmod 0644 "$staged" && mv -f "$staged" "${service}/$unit" || return 1
-  systemctl daemon-reload && systemctl enable "$unit"
-)
-
-Installation_dependency() {
-  local mode=$1
-  check_sys
-  if [[ ${release} == "centos" ]]; then
-    yum makecache
-    if [[ ${mode} == "server" ]]; then
-      yum -y install golang unzip
-    else
-      yum -y install python3
+port() {
+  local value
+  while value=$(ask "$1" "$2"); do
+    if [[ $value =~ ^[0-9]{1,5}$ ]] && (( 10#$value >= 1 && 10#$value <= 65535 )); then
+      printf '%d\n' "$((10#$value))"
+      return 0
     fi
-  elif [[ ${release} == "debian" ]]; then
-    apt -y update
-    if [[ ${mode} == "server" ]]; then
-      apt -y install golang-go unzip
-    else
-      apt -y install python3
+    printf '端口须为 1 至 65535 的十进制整数。\n' >&2
+  done
+  return 1
+}
+
+installed() {
+  case $1 in
+    server) [[ -x $server_bin ]] ;;
+    client) [[ -f $client_script ]] ;;
+    *) return 1 ;;
+  esac
+}
+
+service_action() {
+  local unit="status-$1.service" action=$2
+  case $action in start|stop|restart) ;; *) fail "不支持的服务操作 $action"; return 1 ;; esac
+  systemctl "$action" "$unit" || return 1
+  if [[ $action != stop ]]; then
+    systemctl is-active --quiet "$unit" || { fail "$unit 未启动，请查看 journalctl -u $unit"; return 1; }
+  fi
+}
+
+uninstall_component() {
+  local role=$1 unit="status-$1.service" answer backup was_enabled=0
+  if ! installed "$role" && [[ ! -e $unit_dir/$unit ]]; then
+    fail "$unit 未安装"; return 1
+  fi
+  if [[ $role == server ]]; then
+    printf '卸载服务端程序，保留节点配置、月流量数据及自定义文件。\n'
+  else
+    printf '卸载客户端程序，另存一份含连接配置的脚本备份。\n'
+  fi
+  answer=$(ask '确认卸载？输入 y 继续' 'N') || return 1
+  [[ $answer == [yY] ]] || { printf '已取消。\n'; return 0; }
+  if [[ $role == client && -f $client_script ]]; then
+    backup=$(mktemp "$client_script.bak.XXXXXX") || return 1
+    cat -- "$client_script" > "$backup" || { rm -f -- "$backup"; return 1; }
+    printf '客户端配置备份已保存到 %s\n' "$backup"
+  fi
+  if [[ -e $unit_dir/$unit ]] || systemctl is-active --quiet "$unit"; then
+    if systemctl is-enabled --quiet "$unit"; then
+      systemctl disable "$unit" || return 1
+      was_enabled=1
     fi
-  elif [[ ${release} == "archlinux" ]]; then
-    if [[ ${mode} == "server" ]]; then
-      pacman -Sy go unzip --noconfirm
-    else
-      pacman -Sy python --noconfirm
+    if ! systemctl stop "$unit"; then
+      if (( was_enabled )); then systemctl enable "$unit" || return 1; fi
+      return 1
     fi
   fi
+  rm -f -- "$unit_dir/$unit" && systemctl daemon-reload || return 1
+  if [[ $role == server ]]; then
+    rm -f -- "$server_bin" "$web_dir/index.html" "$web_dir/favicon.svg" \
+      "$web_dir"/css/{app,service-geo,service-list,service-map,service-range}.css \
+      "$web_dir"/js/{app,service-geo,service-list,service-map,service-range}.js || return 1
+  else
+    rm -f -- "$client_script" || return 1
+  fi
+  printf '已卸载 %s。\n' "$unit"
 }
 
-Write_server_config() {
-  cat >${server_conf} <<-EOF
-{
-    "servers": [
-        {
-            "username": "s01",
-            "password": "password",
-            "name": "vps-1",
-            "type": "KVM",
-            "host": "azure",
-            "location": "Hong Kong",
-            "monthstart": 1
-        }
-    ]
-}     
-EOF
+ensure_tools() {
+  local role=$1 tool package manager
+  local tools=(curl) missing=() packages=()
+  [[ $role == self ]] || tools+=(python3)
+  [[ $role != server ]] || tools+=(go unzip)
+  for tool in "${tools[@]}"; do
+    command -v "$tool" >/dev/null || missing+=("$tool")
+  done
+  ((${#missing[@]})) || return 0
+  for manager in apt-get dnf yum pacman; do
+    command -v "$manager" >/dev/null && break
+  done
+  command -v "$manager" >/dev/null || { fail "请先安装依赖：${missing[*]}"; return 1; }
+  for tool in "${missing[@]}"; do
+    case "$manager:$tool" in
+      apt-get:go) package=golang-go ;;
+      dnf:go|yum:go) package=golang ;;
+      pacman:python3) package=python ;;
+      *) package=$tool ;;
+    esac
+    packages+=("$package")
+  done
+  case $manager in
+    apt-get) apt-get update && apt-get install -y "${packages[@]}" ;;
+    pacman) pacman -S --needed --noconfirm "${packages[@]}" ;;
+    *) "$manager" -y install "${packages[@]}" ;;
+  esac
 }
 
-Write_server_config_conf() {
-  cat >${server_conf_1} <<-EOF
-AGENT_ADDR=:${server_port_s}
-HTTP_ADDR=:${server_http_port_s}
-ADMIN_TOKEN=${admin_token_s}
-EOF
+download_file() {
+  curl --fail --show-error --silent --location --proto '=https' --proto-redir '=https' --output "$2" "$1" &&
+    [[ -s $2 ]]
 }
 
-Client_config() {
-  CLIENT_SERVER="${server_s}" CLIENT_PORT="${server_port_s}" CLIENT_USER="${username_s}" CLIENT_PASSWORD="${password_s}" \
-    python3 - "$1" "${2:-${client_file}/client-linux.py}" "${client_file}/client-linux.py" <<'PY'
+# Parse literal settings without importing the installed probe or evaluating its code.
+client_settings() {
+  CLIENT_HOST="${client_host:-}" CLIENT_PORT="${client_port:-}" CLIENT_USER="${client_user:-}" CLIENT_PASS="${client_pass:-}" \
+    python3 - "$1" "$2" "$client_script" <<'PY'
 import ast
-import json
 import os
+from pathlib import Path
 import re
 import sys
-from pathlib import Path
 
-labels = {"SERVER": "IP", "PORT": "端口", "USER": "账号", "PASSWORD": "密码"}
-assignment = re.compile(r"^(SERVER|PORT|USER|PASSWORD)[ \t]*=[ \t]*(.*)$", re.M)
+mode, path, installed = sys.argv[1:]
+labels = {"SERVER": "服务端", "PORT": "端口", "USER": "用户名", "PASSWORD": "密码"}
+probe_options = ("CU", "CT", "CM", "PROBEPORT", "PROBE_PROTOCOL_PREFER", "PING_PACKET_HISTORY_LEN", "INTERVAL")
+assignment = re.compile(r"^(" + "|".join((*labels, *probe_options)) + r")[ \t]*=[ \t]*(.*)$", re.M)
 literal = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[0-9]+)([ \t]*(?:#.*)?)""")
 
-def read_fields(source):
+def settings(source):
     fields = {}
     for match in assignment.finditer(source):
-        key, expr = match.groups()
+        key = match[1]
         if key in fields:
             continue  # Later assignments apply environment overrides.
-        token = literal.fullmatch(expr)
+        token = literal.fullmatch(match[2])
         if not token:
             sys.exit("无法识别客户端配置项 " + key)
-        fields[key] = (ast.literal_eval(token.group(1)), match.start(2), match.start(2) + token.end(1))
-    if fields.keys() != labels.keys():
+        fields[key] = (ast.literal_eval(token[1]), match.start(2), match.start(2) + token.end(1))
+    if not labels.keys() <= fields.keys():
         sys.exit("客户端配置项不完整")
     return fields
 
-mode, path, installed = sys.argv[1:]
-path = Path(path)
-source = path.read_text(encoding="utf-8")
-fields = read_fields(source)
+target = Path(path)
+source = target.read_text(encoding="utf-8")
+fields = settings(source)
 if mode == "show":
     for key, label in labels.items():
-        print("  {} \t: \033[32m{}\033[0m".format(label, fields[key][0]))
+        print("{}：{}".format(label, fields[key][0]))
     sys.exit(0)
 if mode == "update":
-    old = read_fields(Path(installed).read_text(encoding="utf-8"))
-    values = {key: old[key][0] for key in labels}
+    old = settings(Path(installed).read_text(encoding="utf-8"))
+    values = {k: old[k][0] for k in fields if k in old}
 else:
-    values = {key: os.environ["CLIENT_" + key] for key in labels}
-values["PORT"] = int(values["PORT"])
+    values = dict(SERVER=os.environ["CLIENT_HOST"], PORT=os.environ["CLIENT_PORT"],
+                  USER=os.environ["CLIENT_USER"], PASSWORD=os.environ["CLIENT_PASS"])
+    if mode == "configure":
+        values = {k: v if v != "" else fields[k][0] for k, v in values.items()}
+    if ":" in os.environ["CLIENT_USER"]:
+        sys.exit("节点登录用户名不能包含冒号")
+    if not re.fullmatch(r"[0-9]{1,5}", str(values["PORT"])) or not 1 <= int(values["PORT"]) <= 65535:
+        sys.exit("端口必须为 1–65535 的整数")
+    values["PORT"] = int(values["PORT"])
 for key, (_, start, end) in sorted(fields.items(), key=lambda item: item[1][1], reverse=True):
-    source = source[:start] + json.dumps(values[key], ensure_ascii=False) + source[end:]
-compile(source, str(path), "exec")
-path.write_text(source, encoding="utf-8")
+    if key in values and values[key] != fields[key][0]:
+        source = source[:start] + repr(values[key]) + source[end:]
+compile(source, str(target), "exec")
+target.write_text(source, encoding="utf-8")
 PY
 }
 
-Read_config_server() {
-  if [[ ! -e "${server_conf_1}" ]]; then
-    server_port_s="35601"
-    server_http_port_s="8080"
-    admin_token_s=""
-    Write_server_config_conf
-    server_port="35601"
-    server_http_port="8080"
-  else
-    agent_addr="$(grep '^AGENT_ADDR=' "${server_conf_1}" | head -1 | cut -d= -f2-)"
-    http_addr="$(grep '^HTTP_ADDR=' "${server_conf_1}" | head -1 | cut -d= -f2-)"
-    admin_token_s="$(grep '^ADMIN_TOKEN=' "${server_conf_1}" | head -1 | cut -d= -f2-)"
-    server_port="${agent_addr##*:}"
-    server_http_port="${http_addr##*:}"
-    server_port_s="${server_port:-35601}"
-    server_http_port_s="${server_http_port:-8080}"
+# Keep rollback copies until systemd confirms the new program started. No files in web/json are staged.
+deploy_file() {
+  local input=$1 dest=$2 mode=$3 index=${#destinations[@]} tmp
+  mkdir -p -- "$(dirname -- "$dest")" || return 1
+  if [[ -e $dest || -L $dest ]]; then
+    [[ -f $dest ]] || { fail "目标不是普通文件：$dest"; return 1; }
+    cp -a -- "$dest" "$stage/old/$index" || return 1
   fi
+  tmp=$(mktemp "${dest%/*}/.status-install.XXXXXX") || return 1
+  pending=$tmp
+  cat -- "$input" > "$tmp" && chmod "$mode" "$tmp" || return 1
+  if [[ $dest == "$client_script" && -f $dest ]]; then
+    chown --reference="$dest" "$tmp" && chmod --reference="$dest" "$tmp" || return 1
+  fi
+  destinations+=("$dest")
+  mv -fT -- "$tmp" "$dest" || return 1
+  pending=
 }
 
-Set_server() {
-  echo -e "请输入 $NAME 服务端的 IP/域名[server]，请注意，如果你的域名使用了CDN，请直接填写IP"
-  read -erp "(默认: 127.0.0.1):" server_s
-  [[ -z "$server_s" ]] && server_s="127.0.0.1"
-
-  echo && echo "	================================================"
-  echo -e "	IP/域名[server]: ${Red_background_prefix} ${server_s} ${Font_color_suffix}"
-  echo "	================================================" && echo
-}
-
-Set_server_http_port() {
-  while true; do
-    echo -e "请输入 $NAME 服务端中网站要设置的 域名/IP的端口[1-65535]（如果是域名的话，一般用 80 端口）"
-    read -erp "(默认: 8080):" server_http_port_s
-    [[ -z "$server_http_port_s" ]] && server_http_port_s="8080"
-    if [[ "$server_http_port_s" =~ ^[0-9]*$ ]]; then
-      if [[ ${server_http_port_s} -ge 1 ]] && [[ ${server_http_port_s} -le 65535 ]]; then
-        echo && echo "	================================================"
-        echo -e "	端口: ${Red_background_prefix} ${server_http_port_s} ${Font_color_suffix}"
-        echo "	================================================" && echo
-        break
+end_deploy() {
+  local rc=$1 i errors=0
+  trap - EXIT HUP INT TERM
+  if ((rc != 0)); then
+    if ((activation && !was_active)); then systemctl stop "$unit" >/dev/null 2>&1 || :; fi
+    if ((enabling && !was_enabled)); then systemctl disable "$unit" >/dev/null 2>&1 || :; fi
+    for ((i=${#destinations[@]}-1; i>=0; i--)); do
+      if [[ -e $stage/old/$i || -L $stage/old/$i ]]; then
+        if ! mv -fT -- "$stage/old/$i" "${destinations[i]}"; then
+          printf '未能恢复 %s 到 %s。\n' "$stage/old/$i" "${destinations[i]}" >&2
+          errors=1
+        fi
       else
-        echo "输入错误, 请输入正确的端口。"
+        rm -f -- "${destinations[i]}" || errors=1
       fi
+    done
+    if ((unit_changed)); then systemctl daemon-reload || errors=1; fi
+    if ((activation && was_active)); then service_action "$role" restart || errors=1; fi
+  fi
+  [[ -z $pending ]] || rm -f -- "$pending"
+  if ((errors)); then
+    printf '自动恢复未完成。原文件保存在 %s/old。\n' "$stage" >&2
+  else
+    rm -rf -- "$stage"
+  fi
+  exit "$rc"
+}
+
+prepare_client() {
+  local action=$1 hint='' host_default=127.0.0.1 user_default=s01 port_default=35601
+  if [[ $action == configure ]]; then
+    hint='（回车保留原值）'; host_default=; user_default=; port_default=
+    cp -- "$client_script" "$stage/client" || return 1
+  else
+    download_file "$github_prefix/clients/client-linux.py" "$stage/client" &&
+      download_file "$github_prefix/service/status-client.service" "$stage/unit" || return 1
+  fi
+  if [[ $action != update ]]; then
+    client_host=$(ask "服务端地址$hint" "$host_default") || return 1
+    if [[ $action == configure ]]; then
+      client_port=$(ask "上报端口$hint" '') || return 1
     else
-      echo "输入错误, 请输入正确的端口。"
+      client_port=$(port '上报端口' "$port_default") || return 1
     fi
-  done
+    client_user=$(ask "用户名$hint" "$user_default") || return 1
+    printf '节点密码%s：' "$hint" >&2
+    IFS= read -rs client_pass || return 1
+    printf '\n' >&2
+    [[ $action != install || -n $client_pass ]] || { fail "请输入服务端配置的节点密码"; return 1; }
+  fi
+  client_settings "$action" "$stage/client"
 }
 
-Set_server_port() {
-  while true; do
-    echo -e "请输入 $NAME 服务端监听的端口[1-65535]（用于服务端接收客户端消息的端口，客户端要填写这个端口）"
-    read -erp "(默认: 35601):" server_port_s
-    [[ -z "$server_port_s" ]] && server_port_s="35601"
-    if [[ "$server_port_s" =~ ^[0-9]*$ ]]; then
-      if [[ ${server_port_s} -ge 1 ]] && [[ ${server_port_s} -le 65535 ]]; then
-        echo && echo "	================================================"
-        echo -e "	端口: ${Red_background_prefix} ${server_port_s} ${Font_color_suffix}"
-        echo "	================================================" && echo
-        break
-      else
-        echo "输入错误, 请输入正确的端口。"
-      fi
-    else
-      echo "输入错误, 请输入正确的端口。"
+prepare_server() {
+  local action=$1 agent_port http_port
+  download_file https://github.com/cppla/ServerStatus/archive/refs/heads/main.zip "$stage/main.zip" &&
+    unzip -q "$stage/main.zip" -d "$stage" || return 1
+  source_dir="$stage/ServerStatus-main"
+  if ! (cd "$source_dir/server" && go build -trimpath -ldflags='-s -w' -o "$stage/serverstatus" .); then
+    printf '服务端编译失败。请查看上面的 Go 输出，所需版本见下载源码的 server/go.mod：' >&2
+    awk '$1 == "go" {print $2; exit}' "$source_dir/server/go.mod" >&2
+    return 1
+  fi
+  [[ -x $stage/serverstatus && -s $source_dir/service/status-server.service && -s $source_dir/web/index.html ]] ||
+    { fail "服务端程序、网页或 systemd 服务文件不完整"; return 1; }
+  cp -- "$source_dir/service/status-server.service" "$stage/unit" || return 1
+  if [[ $action == install && ! -e $server_conf ]]; then
+    python3 - <<'PY' > "$stage/config.json" || return 1
+import json
+import secrets
+node = dict(username="s01", password=secrets.token_hex(16), name="vps-1",
+            type="KVM", host="azure", location="Hong Kong", monthstart=1)
+print(json.dumps({"servers": [node]}, indent=2))
+PY
+  fi
+  if [[ $action == install && ! -e $server_env ]]; then
+    agent_port=$(port '客户端上报端口' 35601) && http_port=$(port 'Web 端口' 8080) || return 1
+    [[ $agent_port != "$http_port" ]] || { fail "Web 和客户端上报端口必须不同"; return 1; }
+    local token
+    token=$(python3 -c 'import secrets; print(secrets.token_hex(24))') || return 1
+    printf 'AGENT_ADDR=:%s\nHTTP_ADDR=:%s\nADMIN_TOKEN=%s\n' "$agent_port" "$http_port" "$token" > "$stage/config.conf" || return 1
+  fi
+}
+
+deploy_component() (
+  local role=$1 action=$2 unit="status-$1.service" artifact=$client_script
+  local stage source_dir='' pending='' client_host='' client_port='' client_user='' client_pass=''
+  local was_active=0 was_enabled=0 activation=0 enabling=0 unit_changed=0 asset
+  local destinations=()
+  [[ $role != server ]] || artifact=$server_bin
+  if [[ $action == install && -e $artifact ]]; then fail "该组件已经安装"; return 1; fi
+  if [[ $action != install && ! -f $artifact ]]; then fail "该组件尚未安装"; return 1; fi
+  if [[ $action == configure ]]; then
+    command -v python3 >/dev/null || { fail '修改客户端配置需要 Python 3'; return 1; }
+  else
+    ensure_tools "$role" || return 1
+  fi
+  mkdir -p -- "$install_dir" || return 1
+  stage=$(mktemp -d "$install_dir/.deploy.XXXXXX") || return 1
+  trap 'end_deploy "$?"' EXIT
+  trap 'exit 130' HUP INT TERM
+  mkdir "$stage/old" || return 1
+  systemctl is-active --quiet "$unit" && was_active=1
+  systemctl is-enabled --quiet "$unit" && was_enabled=1
+  if [[ $role == server ]]; then
+    prepare_server "$action" || return 1
+    mkdir -p -- "$web_dir/json" || return 1
+    find "$source_dir/web" -path "$source_dir/web/json" -prune -o -type f -print0 > "$stage/assets" || return 1
+    while IFS= read -r -d '' asset; do
+      deploy_file "$asset" "$web_dir/${asset#"$source_dir/web/"}" 0644 || return 1
+    done < "$stage/assets"
+    [[ ! -e $stage/config.json ]] || deploy_file "$stage/config.json" "$server_conf" 0600 || return 1
+    [[ ! -e $stage/config.conf ]] || deploy_file "$stage/config.conf" "$server_env" 0600 || return 1
+    deploy_file "$stage/serverstatus" "$server_bin" 0755 || return 1
+  else
+    prepare_client "$action" || return 1
+    if [[ $action == configure ]] && cmp -s -- "$stage/client" "$client_script"; then return 0; fi
+    deploy_file "$stage/client" "$client_script" 0600 || return 1
+  fi
+  if [[ $action != configure ]]; then
+    deploy_file "$stage/unit" "$unit_dir/$unit" 0644 || return 1
+    unit_changed=1
+    systemctl daemon-reload || return 1
+    if [[ $action == install ]]; then
+      enabling=1
+      systemctl enable "$unit" || return 1
     fi
-  done
-}
-
-Set_username() {
-  mode=$1
-  [[ -z ${mode} ]] && mode="server"
-  if [[ ${mode} == "server" ]]; then
-    echo -e "请输入 $NAME 服务端要设置的用户名[username]（字母/数字，不可与其他账号重复）"
+  fi
+  activation=1
+  if [[ $action == install ]]; then
+    service_action "$role" start || return 1
   else
-    echo -e "请输入 $NAME 服务端中对应配置的用户名[username]（字母/数字，不可与其他账号重复）"
+    service_action "$role" restart || return 1
   fi
-  read -erp "(默认: 取消):" username_s
-  [[ -z "$username_s" ]] && echo "已取消..." && exit 0
-  echo && echo "	================================================"
-  echo -e "	账号[username]: ${Red_background_prefix} ${username_s} ${Font_color_suffix}"
-  echo "	================================================" && echo
-}
-
-Set_password() {
-  mode=$1
-  [[ -z ${mode} ]] && mode="server"
-  if [[ ${mode} == "server" ]]; then
-    echo -e "请输入 $NAME 服务端要设置的密码[password]（字母/数字，可重复）"
-  else
-    echo -e "请输入 $NAME 服务端中对应配置的密码[password]（字母/数字）"
+  if [[ $role == server && $action == install ]]; then
+    printf '节点账号配置：%s\n服务端口和管理令牌：%s\n' "$server_conf" "$server_env"
   fi
-  read -erp "(默认: serverstatus):" password_s
-  [[ -z "$password_s" ]] && password_s="serverstatus"
-  echo && echo "	================================================"
-  echo -e "	密码[password]: ${Red_background_prefix} ${password_s} ${Font_color_suffix}"
-  echo "	================================================" && echo
+)
+
+install_component() { deploy_component "$1" install; }
+update_component() { deploy_component "$1" update; }
+configure_client() { deploy_component client configure; }
+show_client() { client_settings show "$client_script"; }
+
+update_self() (
+  local staged
+  ensure_tools self || return 1
+  staged=$(mktemp "${script_path%/*}/.status-update.XXXXXX") || return 1
+  trap 'rm -f -- "$staged"' EXIT
+  download_file "$github_prefix/status.sh" "$staged" && bash -n "$staged" || return 1
+  grep -Eq '^sh_ver="[0-9]+\.[0-9]+\.[0-9]+"' "$staged" || { fail "下载内容缺少脚本版本"; return 1; }
+  chown --reference="$script_path" "$staged" && chmod --reference="$script_path" "$staged" &&
+    mv -fT -- "$staged" "$script_path" || return 1
+  printf '已更新 %s\n' "$script_path"
+)
+list_nodes() { server_settings list; }
+configure_server() { server_settings edit; }
+
+server_settings() {
+  # Keep the menu input on fd 3 while Python reads the embedded program.
+  python3 - "$1" "$server_conf" "$server_env" 3<&0 <<'PY'
+import getpass
+import http.client
+import ipaddress
+import json
+import os
+import re
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+mode, config_path, env_path = sys.argv[1:]
+config = Path(config_path).resolve()
+env = Path(env_path).resolve()
+keyboard = os.fdopen(3, encoding='utf-8')
+labels = dict(username='用户名', password='密码', name='节点名称', type='虚拟化',
+              location='位置', monthstart='月结日')
+fields = ('username', 'password', 'name', 'type', 'location', 'monthstart')
+
+
+def prompt(label, default=''):
+    print(label, end=' ', file=sys.stderr, flush=True)
+    line = keyboard.readline()
+    if not line:
+        sys.exit('未收到输入，已取消')
+    return line.rstrip('\r\n') or default
+
+
+def contents(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def replace(path, before, after):
+    if contents(path) != before:
+        sys.exit('文件已被其他程序修改，请重新打开菜单')
+    if after is None:
+        path.unlink()
+        return
+    fd, tmp = tempfile.mkstemp(prefix='.status-', dir=str(path.parent))
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            if before is not None:
+                st = path.stat()
+                os.fchown(out.fileno(), st.st_uid, st.st_gid)
+                os.fchmod(out.fileno(), stat.S_IMODE(st.st_mode))
+            out.write(after)
+            out.flush()
+            os.fsync(out.fileno())
+        if contents(path) != before:
+            sys.exit('文件已被其他程序修改，请重新打开菜单')
+        os.replace(tmp, str(path))
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def save_local(path, before, after, action):
+    active = subprocess.call(['systemctl', 'is-active', '--quiet', 'status-server']) == 0
+    replace(path, before, after)
+    if active and subprocess.call(['systemctl', action, 'status-server']) != 0:
+        replace(path, after, before)
+        subprocess.call(['systemctl', action, 'status-server'])
+        sys.exit('服务未能应用新配置，已经还原原文件，请查看服务日志')
+
+
+def listen_address(text, name, default):
+    entries = list(re.finditer(r'(?m)^[ \t]*' + name + r'[ \t]*=[ \t]*([^\r\n]*)', text))
+    match = entries[-1] if entries else None
+    value = match.group(1).strip() if match else default
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        value = value[1:-1]
+    host, sep, port = value.rpartition(':')
+    if not sep or not port.isdecimal() or any(c.isspace() for c in host):
+        sys.exit('无法识别已有 {}，请检查 config.conf'.format(name))
+    return match, host, port
+
+
+def addresses(host):
+    if not host:
+        return {ipaddress.ip_address('0.0.0.0')}
+    result = set()
+    for entry in socket.getaddrinfo(host.strip('[]'), None, type=socket.SOCK_STREAM):
+        ip = ipaddress.ip_address(entry[4][0].split('%')[0])
+        result.add(getattr(ip, 'ipv4_mapped', None) or ip)
+    return result
+
+
+def change_port():
+    before = contents(env)
+    text = (before or b'').decode()
+    match, host, old_port = listen_address(text, 'AGENT_ADDR', ':35601')
+    new_port = prompt('Agent 监听端口（回车保留 {}）'.format(old_port), old_port)
+    if not re.fullmatch('[0-9]{1,5}', new_port) or not 1 <= int(new_port) <= 65535:
+        sys.exit('端口须为 1 至 65535 的整数')
+    if int(old_port) == int(new_port):
+        return
+    _, http_host, http_port = listen_address(text, 'HTTP_ADDR', ':8080')
+    if int(new_port) == int(http_port):
+        agent_ips, http_ips = addresses(host), addresses(http_host)
+        if agent_ips & http_ips or any(ip.is_unspecified for ip in agent_ips | http_ips):
+            sys.exit('Agent 与 HTTP 监听地址和端口冲突')
+    line = 'AGENT_ADDR={}:{}'.format(host, int(new_port))
+    if match:
+        text = text[:match.start()] + line + text[match.end():]
+    else:
+        text += ('' if not text or text.endswith('\n') else '\n') + line + '\n'
+    save_local(env, before, text.encode(), 'restart')
+
+
+def api_request(address, method, path, token='', data=None, revision=''):
+    host, port = address
+    headers = {'Authorization': 'Bearer ' + token} if token else {}
+    if revision:
+        headers['X-Config-Revision'] = revision
+    if data is not None:
+        headers['Content-Type'] = 'application/json'
+        data = json.dumps(data, ensure_ascii=False).encode()
+    conn = http.client.HTTPConnection(host, port, timeout=8)
+    try:
+        conn.request(method, path, body=data, headers=headers)
+        response = conn.getresponse()
+        payload = json.loads(response.read())
+        if response.status >= 400:
+            raise ValueError('管理 API 请求失败（{}），{}'.format(response.status, payload.get('error', '请检查配置')))
+        return payload
+    finally:
+        conn.close()
+
+
+def running_api():
+    # Read the live unit's effective environment, including systemd drop-ins.
+    if subprocess.call(['systemctl', 'is-active', '--quiet', 'status-server']) != 0:
+        return None
+    output = subprocess.check_output(['systemctl', 'show', '-p', 'MainPID', 'status-server'], universal_newlines=True)
+    pid = output.strip().split('=')[-1]
+    if not pid.isdigit() or int(pid) == 0:
+        return None
+    proc = Path('/proc') / pid
+    values = dict(item.split(b'=', 1) for item in (proc / 'environ').read_bytes().split(b'\0') if b'=' in item)
+    token = values.get(b'ADMIN_TOKEN', b'').decode()
+    if not token:
+        return None
+    addr = values.get(b'HTTP_ADDR', b':8080').decode()
+    args = [a.decode() for a in (proc / 'cmdline').read_bytes().split(b'\0')]
+    for i, arg in enumerate(args[:-1]):
+        if arg in ('--http', '-http'):
+            addr = args[i + 1]
+        elif arg.startswith(('--http=', '-http=')):
+            addr = arg.split('=', 1)[1]
+    host, _, port = addr.rpartition(':')
+    host = host.strip('[]')
+    if host in ('', '0.0.0.0', '::'):
+        host = '::1' if host == '::' else '127.0.0.1'
+    # Pin a numeric local address before sending credentials. A route to a
+    # remote destination uses a different local source address.
+    for family, _, _, _, dest in socket.getaddrinfo(host, int(port), type=socket.SOCK_DGRAM):
+        with socket.socket(family, socket.SOCK_DGRAM) as route:
+            route.connect(dest)
+            if ipaddress.ip_address(dest[0]).is_loopback or route.getsockname()[0] == dest[0]:
+                numeric = dest[0] + ('%' + str(dest[3]) if family == socket.AF_INET6 and dest[3] else '')
+                address = numeric, int(port)
+                break
+    else:
+        sys.exit('HTTP_ADDR 未解析到本机地址，已取消')
+    health = api_request(address, 'GET', '/api/health')
+    advertised = Path(health['configPath'])
+    if not advertised.is_absolute():
+        advertised = proc / 'cwd' / advertised
+    if health['service']['pid'] != int(pid) or advertised.resolve() != config:
+        sys.exit('管理端口和本机 systemd 服务不匹配，已取消')
+    return address, token
+
+
+def nodes_menu():
+    if mode == 'edit':
+        print('1 添加节点　2 删除节点　3 修改用户名　4 修改密码　5 修改名称\n'
+              '6 修改虚拟化　7 修改位置　8 修改月结日　9 修改全部　10 修改 Agent 监听端口')
+        choice = prompt('请选择（回车取消）')
+        if not choice:
+            return
+        if choice == '10':
+            return change_port()
+        if choice not in '1 2 3 4 5 6 7 8 9'.split():
+            sys.exit('请输入 1 至 10')
+    before = config.read_bytes()
+    doc = json.loads(before)
+    endpoint = running_api() if mode == 'edit' else None
+    if endpoint:
+        address, token = endpoint
+        snapshot = api_request(address, 'GET', '/api/config', token)
+    nodes = doc.setdefault('servers', [])
+    if mode == 'list' or choice != '1':
+        print('节点总数 {}'.format(len(nodes)))
+        for node in nodes:
+            print('　'.join('{} {}'.format(labels[k], node.get(k, '')) for k in fields if mode == 'list' or k != 'password'))
+    if mode == 'list':
+        return
+    adding = choice == '1'
+    item = {'host': 'None'} if adding else None
+    if not adding:
+        username = prompt('现有节点用户名（回车取消）').strip()
+        if not username:
+            return
+        item = next((n for n in nodes if str(n['username']).strip() == username), None)
+        if item is None:
+            sys.exit('找不到该用户名')
+    if choice == '2':
+        if len(nodes) == 1:
+            sys.exit('至少保留一个节点')
+        if prompt('删除后该节点的本期流量记录也会移除，输入 y 确认', 'n').lower() != 'y':
+            return
+        nodes.remove(item)
+    else:
+        keys = fields if choice in ('1', '9') else (fields[int(choice) - 3],)
+        defaults = dict(username='', password='', name='Server 01', type='KVM', location='Hong Kong', monthstart=1)
+        changes = {}
+        for key in keys:
+            old = item.get(key, defaults[key])
+            hint = '回车保留' if not adding else '回车取消' if key == 'username' else '默认 ' + str(old)
+            if key == 'password' and adding:
+                hint = '必填'
+            label = '{}（{}）'.format(labels[key], hint)
+            value = ((getpass.getpass(label + ' ') or str(old)) if key == 'password' and keyboard.isatty()
+                     else prompt(label, str(old))).strip()
+            if adding and key == 'password' and not value:
+                sys.exit('新节点需要设置登录密码')
+            if not value:
+                return
+            if key == 'monthstart':
+                if not re.fullmatch('[0-9]{1,2}', value) or not 1 <= int(value) <= 28:
+                    sys.exit('月结日须为 1 至 28 的整数')
+                value = int(value)
+            changes[key] = value
+        if 'username' in changes:
+            new_id = changes['username']
+            if ':' in new_id and (adding or new_id != username):
+                sys.exit('节点登录用户名不能包含冒号')
+            if any(n is not item and str(n['username']).strip() == new_id for n in nodes):
+                sys.exit('该用户名已存在')
+            if not adding and new_id != username:
+                if prompt('新用户名会建立新的流量账本。保留账目请修改节点名称；继续改用户名请输入 y', 'n').lower() != 'y':
+                    return
+        if not adding and all(item.get(k) == v for k, v in changes.items()):
+            return
+        item.update(changes)
+        if adding:
+            nodes.append(item)
+    if endpoint:
+        if contents(config) != before:
+            sys.exit('配置文件已被修改，请重新打开菜单')
+        api_request(address, 'PUT', '/api/config', token, doc, snapshot.get('revision', ''))
+    else:
+        save_local(config, before, (json.dumps(doc, ensure_ascii=False, indent=2) + '\n').encode(),
+                   'reload-or-restart')
+    print('节点配置已更新')
+
+
+try:
+    nodes_menu()
+except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, subprocess.CalledProcessError) as exc:
+    sys.exit('设置失败：{}'.format(exc))
+PY
 }
-
-Set_name() {
-  echo -e "请输入 $NAME 服务端要设置的节点名称[name]（支持中文，前提是你的系统和SSH工具支持中文输入，仅仅是个名字）"
-  read -erp "(默认: Server 01):" name_s
-  [[ -z "$name_s" ]] && name_s="Server 01"
-  echo && echo "	================================================"
-  echo -e "	节点名称[name]: ${Red_background_prefix} ${name_s} ${Font_color_suffix}"
-  echo "	================================================" && echo
-}
-
-Set_type() {
-  echo -e "请输入 $NAME 服务端要设置的节点虚拟化类型[type]（例如 OpenVZ / KVM）"
-  read -erp "(默认: KVM):" type_s
-  [[ -z "$type_s" ]] && type_s="KVM"
-  echo && echo "	================================================"
-  echo -e "	虚拟化类型[type]: ${Red_background_prefix} ${type_s} ${Font_color_suffix}"
-  echo "	================================================" && echo
-}
-
-Set_location() {
-  echo -e "请输入 $NAME 服务端要设置的节点位置[location]（支持中文，前提是你的系统和SSH工具支持中文输入）"
-  read -erp "(默认: Hong Kong):" location_s
-  [[ -z "$location_s" ]] && location_s="Hong Kong"
-  echo && echo "	================================================"
-  echo -e "	节点位置[location]: ${Red_background_prefix} ${location_s} ${Font_color_suffix}"
-  echo "	================================================" && echo
-}
-
-Set_monthstart() {
-  echo -e "请输入 $NAME 服务端要设置的节点月重置流量日[monthstart]（每月流量归零的日期（1~28），默认为1（即每月1日））"
-  read -erp "(默认: 1):" monthstart_s
-  [[ -z "$monthstart_s" ]] && monthstart_s="1"
-  echo && echo "	================================================"
-  echo -e "	月流量重置日[monthstart]: ${Red_background_prefix} ${monthstart_s} ${Font_color_suffix}"
-  echo "	================================================" && echo
-}
-
-Set_config_server() {
-  Set_username "server"
-  Set_password "server"
-  Set_name
-  Set_type
-  Set_location
-  Set_monthstart
-}
-
-Set_config_client() {
-  Set_server
-  Set_server_port
-  Set_username "client"
-  Set_password "client"
-}
-
-Set_ServerStatus_server() {
-  check_installed_server_status
-  echo && echo -e " 你要做什么？
-
- ${Green_font_prefix} 1.${Font_color_suffix} 添加 节点配置
- ${Green_font_prefix} 2.${Font_color_suffix} 删除 节点配置
-————————
- ${Green_font_prefix} 3.${Font_color_suffix} 修改 节点配置 - 节点用户名
- ${Green_font_prefix} 4.${Font_color_suffix} 修改 节点配置 - 节点密码
- ${Green_font_prefix} 5.${Font_color_suffix} 修改 节点配置 - 节点名称
- ${Green_font_prefix} 6.${Font_color_suffix} 修改 节点配置 - 节点虚拟化
- ${Green_font_prefix} 7.${Font_color_suffix} 修改 节点配置 - 节点位置
- ${Green_font_prefix} 8.${Font_color_suffix} 修改 节点配置 - 月流量重置日
- ${Green_font_prefix} 9.${Font_color_suffix} 修改 节点配置 - 全部参数
-————————
- ${Green_font_prefix}10.${Font_color_suffix} 修改 服务端监听端口" && echo
-  read -erp "(默认: 取消):" server_num
-  [[ -z "${server_num}" ]] && echo "已取消..." && exit 1
-  if [[ ${server_num} == "1" ]]; then
-    Add_ServerStatus_server
-  elif [[ ${server_num} == "2" ]]; then
-    Del_ServerStatus_server
-  elif [[ ${server_num} == "3" ]]; then
-    Modify_ServerStatus_server_username
-  elif [[ ${server_num} == "4" ]]; then
-    Modify_ServerStatus_server_password
-  elif [[ ${server_num} == "5" ]]; then
-    Modify_ServerStatus_server_name
-  elif [[ ${server_num} == "6" ]]; then
-    Modify_ServerStatus_server_type
-  elif [[ ${server_num} == "7" ]]; then
-    Modify_ServerStatus_server_location
-  elif [[ ${server_num} == "8" ]]; then
-    Modify_ServerStatus_server_monthstart  
-  elif [[ ${server_num} == "9" ]]; then
-    Modify_ServerStatus_server_all
-  elif [[ ${server_num} == "10" ]]; then
-    Read_config_server
-    Set_server_port
-    Write_server_config_conf
-  else
-    echo -e "${Error} 请输入正确的数字[1-10]" && exit 1
-  fi
-  Restart_ServerStatus_server
-}
-
-List_ServerStatus_server() {
-  conf_text_total=$("${jq_file}" '.servers | length' "${server_conf}") || exit 1
-  [[ ${conf_text_total} == "0" ]] && echo -e "${Error} 没有发现 一个节点配置，请检查 !" && exit 1
-  echo && echo -e "节点总数 ${Green_font_prefix}${conf_text_total}${Font_color_suffix}"
-  "${jq_file}" -r --arg green "$(printf '%b' "${Green_font_prefix}")" --arg reset "$(printf '%b' "${Font_color_suffix}")" '
-    def field: $green + ((. // "") | tostring) + $reset;
-    .servers[] |
-    "用户名: \(.username | field) 密码: \(.password | field) 节点名: \(.name | field) " +
-    "虚拟化: \(.type | field) 位置: \(.location | field) 月流量重置日: \(.monthstart | field)"
-  ' "${server_conf}" || exit 1
-  echo
-}
-
-Add_ServerStatus_server() {
-  Set_config_server
-  Set_username_ch=$(grep '"username": "'"${username_s}"'"' ${server_conf})
-  [[ -n "${Set_username_ch}" ]] && echo -e "${Error} 用户名已被使用 !" && exit 1
-  sed -i '3i\        },' ${server_conf}
-  sed -i '3i\            "monthstart": '"${monthstart_s}"'' ${server_conf}
-  sed -i '3i\            "location": "'"${location_s}"'",' ${server_conf}
-  sed -i '3i\            "host": "'"None"'",' ${server_conf}
-  sed -i '3i\            "type": "'"${type_s}"'",' ${server_conf}
-  sed -i '3i\            "name": "'"${name_s}"'",' ${server_conf}
-  sed -i '3i\            "password": "'"${password_s}"'",' ${server_conf}
-  sed -i '3i\            "username": "'"${username_s}"'",' ${server_conf}
-  sed -i '3i\        {' ${server_conf}
-  echo -e "${Info} 添加节点成功 ${Green_font_prefix}[ 节点名称: ${name_s}, 节点用户名: ${username_s}, 节点密码: ${password_s} ]${Font_color_suffix} !"
-}
-
-Del_ServerStatus_server() {
-  List_ServerStatus_server
-  [[ "${conf_text_total}" == "1" ]] && echo -e "${Error} 节点配置仅剩 1个，不能删除 !" && exit 1
-  echo -e "请输入要删除的节点用户名"
-  read -erp "(默认: 取消):" del_server_username
-  [[ -z "${del_server_username}" ]] && echo -e "已取消..." && exit 1
-  del_username=$(cat -n ${server_conf} | grep '"username": "'"${del_server_username}"'"' | awk '{print $1}')
-  if [[ -n ${del_username} ]]; then
-    del_username_min=$((del_username - 1))
-    del_username_max=$((del_username + 7))
-    del_username_max_text=$(sed -n "${del_username_max}p" ${server_conf})
-    del_username_max_text_last=${del_username_max_text:((${#del_username_max_text} - 1))}
-    if [[ ${del_username_max_text_last} != "," ]]; then
-      del_list_num=$((del_username_min - 1))
-      sed -i "${del_list_num}s/,$//g" ${server_conf}
-    fi
-    sed -i "${del_username_min},${del_username_max}d" ${server_conf}
-    echo -e "${Info} 节点删除成功 ${Green_font_prefix}[ 节点用户名: ${del_server_username} ]${Font_color_suffix} "
-  else
-    echo -e "${Error} 请输入正确的节点用户名 !" && exit 1
-  fi
-}
-
-Modify_ServerStatus_server_username() {
-  List_ServerStatus_server
-  echo -e "请输入要修改的节点用户名"
-  read -erp "(默认: 取消):" manually_username
-  [[ -z "${manually_username}" ]] && echo -e "已取消..." && exit 1
-  Set_username_num=$(cat -n ${server_conf} | grep '"username": "'"${manually_username}"'"' | awk '{print $1}')
-  if [[ -n ${Set_username_num} ]]; then
-    Set_username
-    Set_username_ch=$(grep '"username": "'"${username_s}"'"' ${server_conf})
-    [[ -n "${Set_username_ch}" ]] && echo -e "${Error} 用户名已被使用 !" && exit 1
-    sed -i "${Set_username_num}"'s/"username": "'"${manually_username}"'"/"username": "'"${username_s}"'"/g' ${server_conf}
-    echo -e "${Info} 修改成功 [ 原节点用户名: ${manually_username}, 新节点用户名: ${username_s} ]"
-  else
-    echo -e "${Error} 请输入正确的节点用户名 !" && exit 1
-  fi
-}
-
-Modify_ServerStatus_server_password() {
-  List_ServerStatus_server
-  echo -e "请输入要修改的节点用户名"
-  read -erp "(默认: 取消):" manually_username
-  [[ -z "${manually_username}" ]] && echo -e "已取消..." && exit 1
-  Set_username_num=$(cat -n ${server_conf} | grep '"username": "'"${manually_username}"'"' | awk '{print $1}')
-  if [[ -n ${Set_username_num} ]]; then
-    Set_password
-    Set_password_num_a=$((Set_username_num + 1))
-    Set_password_num_text=$(sed -n "${Set_password_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    sed -i "${Set_password_num_a}"'s/"password": "'"${Set_password_num_text}"'"/"password": "'"${password_s}"'"/g' ${server_conf}
-    echo -e "${Info} 修改成功 [ 原节点密码: ${Set_password_num_text}, 新节点密码: ${password_s} ]"
-  else
-    echo -e "${Error} 请输入正确的节点用户名 !" && exit 1
-  fi
-}
-
-Modify_ServerStatus_server_name() {
-  List_ServerStatus_server
-  echo -e "请输入要修改的节点用户名"
-  read -erp "(默认: 取消):" manually_username
-  [[ -z "${manually_username}" ]] && echo -e "已取消..." && exit 1
-  Set_username_num=$(cat -n ${server_conf} | grep '"username": "'"${manually_username}"'"' | awk '{print $1}')
-  if [[ -n ${Set_username_num} ]]; then
-    Set_name
-    Set_name_num_a=$((Set_username_num + 2))
-    Set_name_num_a_text=$(sed -n "${Set_name_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    sed -i "${Set_name_num_a}"'s/"name": "'"${Set_name_num_a_text}"'"/"name": "'"${name_s}"'"/g' ${server_conf}
-    echo -e "${Info} 修改成功 [ 原节点名称: ${Set_name_num_a_text}, 新节点名称: ${name_s} ]"
-  else
-    echo -e "${Error} 请输入正确的节点用户名 !" && exit 1
-  fi
-}
-
-Modify_ServerStatus_server_type() {
-  List_ServerStatus_server
-  echo -e "请输入要修改的节点用户名"
-  read -erp "(默认: 取消):" manually_username
-  [[ -z "${manually_username}" ]] && echo -e "已取消..." && exit 1
-  Set_username_num=$(cat -n ${server_conf} | grep '"username": "'"${manually_username}"'"' | awk '{print $1}')
-  if [[ -n ${Set_username_num} ]]; then
-    Set_type
-    Set_type_num_a=$((Set_username_num + 3))
-    Set_type_num_a_text=$(sed -n "${Set_type_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    sed -i "${Set_type_num_a}"'s/"type": "'"${Set_type_num_a_text}"'"/"type": "'"${type_s}"'"/g' ${server_conf}
-    echo -e "${Info} 修改成功 [ 原节点虚拟化: ${Set_type_num_a_text}, 新节点虚拟化: ${type_s} ]"
-  else
-    echo -e "${Error} 请输入正确的节点用户名 !" && exit 1
-  fi
-}
-
-Modify_ServerStatus_server_location() {
-  List_ServerStatus_server
-  echo -e "请输入要修改的节点用户名"
-  read -erp "(默认: 取消):" manually_username
-  [[ -z "${manually_username}" ]] && echo -e "已取消..." && exit 1
-  Set_username_num=$(cat -n ${server_conf} | grep '"username": "'"${manually_username}"'"' | awk '{print $1}')
-  if [[ -n ${Set_username_num} ]]; then
-    Set_location
-    Set_location_num_a=$((Set_username_num + 5))
-    Set_location_num_a_text=$(sed -n "${Set_location_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    sed -i "${Set_location_num_a}"'s/"location": "'"${Set_location_num_a_text}"'"/"location": "'"${location_s}"'"/g' ${server_conf}
-    echo -e "${Info} 修改成功 [ 原节点位置: ${Set_location_num_a_text}, 新节点位置: ${location_s} ]"
-  else
-    echo -e "${Error} 请输入正确的节点用户名 !" && exit 1
-  fi
-}
-
-Modify_ServerStatus_server_monthstart() {
-  List_ServerStatus_server
-  echo -e "请输入要修改的节点用户名"
-  read -erp "(默认: 取消):" manually_username
-  [[ -z "${manually_username}" ]] && echo -e "已取消..." && exit 1
-  Set_username_num=$(cat -n ${server_conf} | grep '"username": "'"${manually_username}"'"' | awk '{print $1}')
-  if [[ -n ${Set_username_num} ]]; then
-    Set_monthstart
-    Set_monthstart_num_a=$((Set_username_num + 6))
-    Set_monthstart_num_text=$(sed -n "${Set_monthstart_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    sed -i "${Set_monthstart_num_a}"'s/"monthstart": '"${Set_monthstart_num_text}"'/"monthstart": '"${monthstart_s}"'/g' ${server_conf}
-    echo -e "${Info} 修改成功 [ 原月流量重置日: ${Set_monthstart_num_text}, 新月流量重置日: ${monthstart_s} ]"
-  else
-    echo -e "${Error} 请输入正确的节点用户名 !" && exit 1
-  fi
-}
-
-Modify_ServerStatus_server_all() {
-  List_ServerStatus_server
-  echo -e "请输入要修改的节点用户名"
-  read -erp "(默认: 取消):" manually_username
-  [[ -z "${manually_username}" ]] && echo -e "已取消..." && exit 1
-  Set_username_num=$(cat -n ${server_conf} | grep '"username": "'"${manually_username}"'"' | awk '{print $1}')
-  if [[ -n ${Set_username_num} ]]; then
-    Set_config_server
-    sed -i "${Set_username_num}"'s/"username": "'"${manually_username}"'"/"username": "'"${username_s}"'"/g' ${server_conf}
-    Set_password_num_a=$((Set_username_num + 1))
-    Set_password_num_text=$(sed -n "${Set_password_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    sed -i "${Set_password_num_a}"'s/"password": "'"${Set_password_num_text}"'"/"password": "'"${password_s}"'"/g' ${server_conf}
-    Set_name_num_a=$((Set_username_num + 2))
-    Set_name_num_a_text=$(sed -n "${Set_name_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    sed -i "${Set_name_num_a}"'s/"name": "'"${Set_name_num_a_text}"'"/"name": "'"${name_s}"'"/g' ${server_conf}
-    Set_type_num_a=$((Set_username_num + 3))
-    Set_type_num_a_text=$(sed -n "${Set_type_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    sed -i "${Set_type_num_a}"'s/"type": "'"${Set_type_num_a_text}"'"/"type": "'"${type_s}"'"/g' ${server_conf}
-    Set_location_num_a=$((Set_username_num + 5))
-    Set_location_num_a_text=$(sed -n "${Set_location_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    sed -i "${Set_location_num_a}"'s/"location": "'"${Set_location_num_a_text}"'"/"location": "'"${location_s}"'"/g' ${server_conf}
-    Set_monthstart_num_a=$((Set_username_num + 6))
-    Set_monthstart_num_a_text=$(sed -n "${Set_monthstart_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
-    sed -i "${Set_monthstart_num_a}"'s/"monthstart": '"${Set_monthstart_num_a_text}"'/"monthstart": '"${monthstart_s}"'/g' ${server_conf}
-    echo -e "${Info} 修改成功。"
-  else
-    echo -e "${Error} 请输入正确的节点用户名 !" && exit 1
-  fi
-}
-
-Set_ServerStatus_client() {
-  check_installed_client_status
-  Set_config_client
-  Write_client_script set || return 1
-  Restart_ServerStatus_client
-}
-
-Install_jq() {
-  [[ ${mirror_num} == 2 ]] && {
-    github_link="https://hub.fastgit.org"
-  } || {
-    github_link="https://github.com"
-  }
-  if [[ ! -e ${jq_file} ]]; then
-    if [[ ${bit} == "x86_64" ]]; then
-      jq_file="${file}/jq"
-      wget --no-check-certificate "${github_link}/stedolan/jq/releases/download/jq-1.5/jq-linux64" -O ${jq_file}
-    elif [[ ${bit} == "i386" ]]; then
-      jq_file="${file}/jq"
-      wget --no-check-certificate "${github_link}/stedolan/jq/releases/download/jq-1.5/jq-linux32" -O ${jq_file}
-    else
-      # ARM fallback to package manager
-      [[ ${release} == "archlinux" ]] && pacman -Sy jq --noconfirm
-      [[ ${release} == "centos" ]] && yum -y install jq
-      [[ ${release} == "debian" ]] && apt -y install jq
-      jq_file="/usr/bin/jq"
-    fi
-    [[ ! -e ${jq_file} ]] && echo -e "${Error} JQ解析器 下载失败，请检查 !" && exit 1
-    chmod +x ${jq_file}
-    echo -e "${Info} JQ解析器 安装完成，继续..."
-  else
-    echo -e "${Info} JQ解析器 已安装，继续..."
-  fi
-}
-
-Install_ServerStatus_server() {
-  [[ -x "${server_file}/serverstatus" ]] && echo -e "${Error} 检测到 $NAME 服务端已安装 !" && exit 1
-  Set_server_port
-  Set_server_http_port
-  admin_token_s="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32)"
-  echo -e "${Info} 开始安装/配置 依赖..."
-  Installation_dependency "server"
-  echo -e "${Info} 开始下载/安装..."
-  Download_Server_Status_server || return 1
-  Install_jq
-  echo -e "${Info} 开始写入 配置文件..."
-  Write_server_config
-  Write_server_config_conf
-  echo -e "${Info} 所有步骤 安装完毕，开始启动..."
-  Start_ServerStatus_server
-  echo -e "${Info} WebUI: http://127.0.0.1:${server_http_port_s}/"
-  echo -e "${Info} ADMIN_TOKEN: ${admin_token_s}"
-}
-
-Install_ServerStatus_client() {
-  [[ -e "${client_file}/client-linux.py" ]] && echo -e "${Error} 检测到 $NAME 客户端已安装 !" && exit 1
-  echo -e "${Info} 开始设置 用户配置..."
-  Set_config_client
-  echo -e "${Info} 开始安装/配置 依赖..."
-  Installation_dependency "client"
-  echo -e "${Info} 开始下载/安装..."
-  Write_client_script install || return 1
-  echo -e "${Info} 所有步骤 安装完毕，开始启动..."
-  Start_ServerStatus_client
-}
-
-Update_ServerStatus_server() {
-  check_installed_server_status
-  Download_Server_Status_server || return 1
-  Restart_ServerStatus_server
-}
-
-Update_ServerStatus_client() {
-  check_installed_client_status
-  Write_client_script update || return 1
-  Restart_ServerStatus_client
-}
-
-Start_ServerStatus_server() {
-  check_installed_server_status
-  Read_config_server
-  systemctl -q is-active status-server && echo -e "${Error} $NAME 正在运行，请检查 !" && exit 1
-  systemctl start status-server
-		if (systemctl -q is-active status-server) then
-				echo -e "${Info} $NAME Go 服务端启动成功[Agent：${server_port}，Web：${server_http_port}] !"
-		else
-			echo -e "${Error} $NAME 服务端启动失败 !"
-		fi
-}
-
-Stop_ServerStatus_server() {
-  check_installed_server_status
-if (systemctl -q is-active status-server)
-  then
-  systemctl stop status-server 
- else  
- echo -e "${Error} $NAME 没有运行，请检查 !" && exit 1
-fi
-		if (systemctl -q is-active status-server) then
-			echo -e "${Error} $NAME 服务端停止失败 !"
-		else
-			echo -e "${Info} $NAME 服务端停止成功 !"
-		fi
-}
-
-Restart_ServerStatus_server() {
-  check_installed_server_status
-  systemctl restart status-server || return 1
-if (systemctl -q is-active status-server)
-     then
-     echo -e "${Info} $NAME 服务端重启成功 !"
-else
-     echo -e "${Error} $NAME 服务端重启失败 !" && exit 1
-fi
-}
-
-Uninstall_ServerStatus_server() {
-  check_installed_server_status
-  echo "确定要卸载 $NAME 服务端(如果同时安装了客户端，则只会删除服务端) ? [y/N]"
-  echo
-  read -erp "(默认: n):" unyn
-  [[ -z ${unyn} ]] && unyn="n"
-  if [[ ${unyn} == [Yy] ]]; then
-    systemctl stop status-server
-    systemctl disable status-server
-    rm ${service}/status-server.service -f
-    if [[ -e "${client_file}/client-linux.py" ]]; then
-      rm -rf "${server_file}"
-      rm -rf "${web_file}"
-      rm -rf "${plugin_file}"
-    else
-      rm -rf "${file}"
-    fi
-    systemctl daemon-reload
-    systemctl reset-failed
-    echo && echo "ServerStatus 卸载完成 !" && echo
-  else
-    echo && echo "卸载已取消..." && echo
-  fi
-}
-
-Start_ServerStatus_client() {
-  check_installed_client_status
-if (systemctl -q is-active status-client) then
-    echo -e "${Error} $NAME 客户端正在运行，请检查 !" && exit 1
-fi
-   systemctl start status-client
-   if (systemctl -q is-active status-client)
-     then
-       echo -e "${Info} $NAME 客户端启动成功 !"
-   else
-       echo -e "${Error} $NAME 客户端启动失败 !"
-   fi
-}
-
-Stop_ServerStatus_client() {
-  check_installed_client_status
-if (systemctl -q is-active status-client) then
-  systemctl stop status-client
-    if (systemctl -q is-active status-client) then
-       echo -e "${Error}} $NAME 停止失败 !"
-      else
-       echo -e "${Info} $NAME 停止成功 !"
-    fi
-else
-    echo -e "${Error} $NAME 没有运行，请检查 !" && exit 1
-fi
-}
-
-Restart_ServerStatus_client() {
-  systemctl restart status-client || return 1
-if (systemctl -q is-active status-client) then
-     echo -e "${Info} $NAME 重启成功 !"
-else
-     echo -e "${Error} $NAME 重启失败 !" && exit 1
-fi
-}
-
-Uninstall_ServerStatus_client() {
-  check_installed_client_status
-  echo "确定要卸载 $NAME 客户端(如果同时安装了服务端，则只会删除客户端) ? [y/N]"
-  echo
-  read -erp "(默认: n):" unyn
-  [[ -z ${unyn} ]] && unyn="n"
-  if [[ ${unyn} == [Yy] ]]; then
-    systemctl stop status-client
-    systemctl disable status-client
-    rm ${service}/status-client.service -f
-    systemctl daemon-reload
-    systemctl reset-failed
-    rm -rf "${client_file}"
-    echo && echo "ServerStatus 卸载完成 !" && echo
-  else
-    echo && echo "卸载已取消..." && echo
-  fi
-}
-
-View_ServerStatus_client() {
-  check_installed_client_status
-  clear && echo "————————————————————" && echo
-  echo "  $NAME 客户端配置信息："
-  echo
-  Client_config show || return 1
-  echo
-  echo "————————————————————"
-}
-
-Update_Shell() {
-  sh_new_ver=$(wget --no-check-certificate -qO- -t1 -T3 "${github_prefix}/status.sh" | grep 'sh_ver="' | awk -F "=" '{print $NF}' | sed 's/\"//g' | head -1)
-  [[ -z ${sh_new_ver} ]] && echo -e "${Error} 无法链接到 Github !" && exit 0
-  if  [[ -e "${service}/status-client.service" ]]; then
-    Download_Server_Status_Service "client" || return 1
-  fi
-  if  [[ -e "${service}/status-server.service" ]]; then
-    Download_Server_Status_Service "server" || return 1
-  fi
-  wget -N --no-check-certificate "${github_prefix}/status.sh"
-  echo -e "脚本已更新为最新版本[ ${sh_new_ver} ] !(注意：因为更新方式为直接覆盖当前运行的脚本，所以可能下面会提示一些报错，无视即可)" && exit 0
-}
-
-menu_client() {
-  echo && echo -e "  $NAME 一键安装管理脚本 ${Red_font_prefix}[v${sh_ver}]${Font_color_suffix}
-
- ${Green_font_prefix} 0.${Font_color_suffix} 升级脚本
- ————————————
- ${Green_font_prefix} 1.${Font_color_suffix} 安装 客户端
- ${Green_font_prefix} 2.${Font_color_suffix} 更新 客户端
- ${Green_font_prefix} 3.${Font_color_suffix} 卸载 客户端
-————————————
- ${Green_font_prefix} 4.${Font_color_suffix} 启动 客户端
- ${Green_font_prefix} 5.${Font_color_suffix} 停止 客户端
- ${Green_font_prefix} 6.${Font_color_suffix} 重启 客户端
-————————————
- ${Green_font_prefix} 7.${Font_color_suffix} 设置 客户端配置
- ${Green_font_prefix} 8.${Font_color_suffix} 查看 客户端信息
- ${Green_font_prefix} 9.${Font_color_suffix} 查看 客户端日志
-————————————
- ${Green_font_prefix}10.${Font_color_suffix} 切换为 服务端菜单" && echo
-  if [[ -e "${client_file}/client-linux.py" ]]; then
-    if (systemctl -q is-active status-client); then
-      echo -e " 当前状态: 客户端 ${Green_font_prefix}已安装${Font_color_suffix} 并 ${Green_font_prefix}已启动${Font_color_suffix}"
-    else
-      echo -e " 当前状态: 客户端 ${Green_font_prefix}已安装${Font_color_suffix} 但 ${Red_font_prefix}未启动${Font_color_suffix}"
-    fi
-    else
-      echo -e " 当前状态: 客户端 ${Red_font_prefix}未安装${Font_color_suffix}"
-  fi
-  echo
-  read -erp " 请输入数字 [0-10]:" num
-  case "$num" in
-  0)
-    Update_Shell
-    ;;
-  1)
-    Install_ServerStatus_client
-    ;;
-  2)
-    Update_ServerStatus_client
-    ;;
-  3)
-    Uninstall_ServerStatus_client
-    ;;
-  4)
-    Start_ServerStatus_client
-    ;;
-  5)
-    Stop_ServerStatus_client
-    ;;
-  6)
-    Restart_ServerStatus_client
-    ;;
-  7)
-    Set_ServerStatus_client
-    ;;
-  8)
-    View_ServerStatus_client
-    ;;
-  9)
-    journalctl -u status-client.service --no-pager -f
-    ;;
-  10)
-    menu_server
-    ;;
-  *)
-    echo "请输入正确数字 [0-10]"
-    ;;
-  esac
-}
-menu_server() {
-  echo && echo -e "  $NAME 一键安装管理脚本 ${Red_font_prefix}[v${sh_ver}]${Font_color_suffix}
-
- ${Green_font_prefix} 0.${Font_color_suffix} 升级脚本
- ————————————
- ${Green_font_prefix} 1.${Font_color_suffix} 安装 服务端
- ${Green_font_prefix} 2.${Font_color_suffix} 更新 服务端
- ${Green_font_prefix} 3.${Font_color_suffix} 卸载 服务端
-————————————
- ${Green_font_prefix} 4.${Font_color_suffix} 启动 服务端
- ${Green_font_prefix} 5.${Font_color_suffix} 停止 服务端
- ${Green_font_prefix} 6.${Font_color_suffix} 重启 服务端
-————————————
- ${Green_font_prefix} 7.${Font_color_suffix} 设置 服务端配置
- ${Green_font_prefix} 8.${Font_color_suffix} 查看 服务端信息
- ${Green_font_prefix} 9.${Font_color_suffix} 查看 服务端日志
-————————————
- ${Green_font_prefix}10.${Font_color_suffix} 切换为 客户端菜单" && echo
-  if [[ -x "${server_file}/serverstatus" ]]; then
-    if (systemctl -q is-active status-server) then
-      echo -e " 当前状态: 服务端 ${Green_font_prefix}已安装${Font_color_suffix} 并 ${Green_font_prefix}已启动${Font_color_suffix}"
-    else
-      echo -e " 当前状态: 服务端 ${Green_font_prefix}已安装${Font_color_suffix} 但 ${Red_font_prefix}未启动${Font_color_suffix}"
-    fi
-  else
-    echo -e " 当前状态: 服务端 ${Red_font_prefix}未安装${Font_color_suffix}"
-  fi
-  echo
-  read -erp " 请输入数字 [0-10]:" num
-  case "$num" in
-  0)
-    Update_Shell
-    ;;
-  1)
-    Install_ServerStatus_server
-    ;;
-  2)
-    Update_ServerStatus_server
-    ;;
-  3)
-    Uninstall_ServerStatus_server
-    ;;
-  4)
-    Start_ServerStatus_server
-    ;;
-  5)
-    Stop_ServerStatus_server
-    ;;
-  6)
-    Restart_ServerStatus_server
-    ;;
-  7)
-    Set_ServerStatus_server
-    ;;
-  8)
-    List_ServerStatus_server
-    ;;
-  9)
-    journalctl -u status-server.service --no-pager -f
-    ;;
-  10)
-    menu_client
-    ;;
-  *)
-    echo "请输入正确数字 [0-10]"
-    ;;
+menu_action() {
+  local role=$1 choice=$2
+  case $choice in
+    1) install_component "$role" ;;
+    2) update_component "$role" ;;
+    3) uninstall_component "$role" ;;
+    4) service_action "$role" start ;;
+    5) service_action "$role" stop ;;
+    6) service_action "$role" restart ;;
+    7) if [[ $role == server ]]; then configure_server; else configure_client; fi ;;
   esac
 }
 
-action=$1
-if [[ -n $action ]]; then
-  if [[ $action == "s" ]]; then
-    menu_server
-  elif [[ $action == "c" ]]; then
-    menu_client
-  fi
-else
-  menu_client
+main() {
+  local role label other status choice
+  case "${1:-c}" in
+    c) role=client ;;
+    s) role=server ;;
+    *) printf '用法：bash status.sh [c|s]\n' >&2; return 2 ;;
+  esac
+  if (( $# > 1 )); then printf '用法：bash status.sh [c|s]\n' >&2; return 2; fi
+  while :; do
+    if [[ $role == server ]]; then label=服务端; other=客户端; else label=客户端; other=服务端; fi
+    status=未安装
+    if installed "$role"; then
+      status=已安装
+      if systemctl is-active --quiet "status-$role.service"; then status=运行中; fi
+    fi
+    printf '\nServerStatus %s · %s（%s）\n' "$sh_ver" "$label" "$status"
+    printf '%s\n' '0. 更新管理脚本' '1. 安装' '2. 更新' '3. 卸载' '4. 启动' '5. 停止' '6. 重启' \
+      '7. 修改配置' '8. 查看配置' '9. 查看日志' "10. 切换到${other}"
+    choice=$(ask '选择 0–10' '') || return 1
+    case $choice in
+      10) if [[ $role == server ]]; then role=client; else role=server; fi; continue ;;
+      0) script_path=$(realpath -- "$script_path") && update_self; return ;;
+      8) if [[ $role == server ]]; then list_nodes; else show_client; fi; return ;;
+      9) journalctl -u "status-$role.service" --no-pager -f; return ;;
+      [1-7])
+        if [[ $choice == 1 ]]; then
+          mkdir -p -- "$install_dir" || return 1
+        elif [[ $choice != 3 ]] && ! installed "$role"; then
+          fail "${label}未安装"; return 1
+        fi
+        [[ -d $install_dir ]] || { fail "${label}未安装"; return 1; }
+        (
+          flock -n 9 || { fail '无法锁定安装目录，另一个管理操作可能仍在运行'; return 1; }
+          menu_action "$role" "$choice"
+        ) 9< "$install_dir"
+        return ;;
+      *) printf '请选择 0 至 10 的菜单项。\n' >&2; return 2 ;;
+    esac
+  done
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
 fi
