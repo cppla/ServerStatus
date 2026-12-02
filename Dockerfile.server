@@ -7,7 +7,7 @@ RUN go mod download
 
 COPY server/*.go ./
 
-ARG VERSION=2.0.0
+ARG VERSION=2.0.2
 ARG COMMIT=none
 ARG BUILD_TIME=unknown
 

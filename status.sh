@@ -2,7 +2,7 @@
 PATH=/bin:/sbin:/usr/bin:/usr/sbin:/usr/local/bin:/usr/local/sbin:~/bin
 export PATH
 
-sh_ver="2.0.0"
+sh_ver="2.0.2"
 
 script_dir=$(
   cd "$(dirname "$0")" || exit

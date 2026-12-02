@@ -7,7 +7,7 @@ ServerStatus 是一个轻量的服务器探针和云监控面板，支持多节�
 [![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![CI](https://github.com/cppla/ServerStatus/actions/workflows/ci.yml/badge.svg)](https://github.com/cppla/ServerStatus/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-4EB1BA.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-2.0.0-red)](https://github.com/cppla/ServerStatus)
+[![Version](https://img.shields.io/badge/Version-2.0.2-red)](https://github.com/cppla/ServerStatus/releases/tag/2.0.2)
 
 ![ServerStatus WebUI](https://dl.cpp.la/Archive/serverstatus_2_0_0.webp)
 
@@ -273,7 +273,7 @@ curl -X DELETE \
 - 收费节点先升级服务端，再升级客户端。可在 Compose 的 `.env` 中用 `TRAFFIC_INTERFACES=eth0` 指定合同约定的出口（将 `eth0` 换成本机实际接口）。选定的任一接口缺失时暂停上报流量，其他指标继续更新。接口恢复且计数连续时，从上次有效读数补记到恢复上报时的账期。
 - 例如，只按 `vethGuest` 的出站字节收费时，填写 `TRAFFIC_INTERFACES=vethGuest`。宿主机向该接口发包、另一端口又同时向它转发时，仅凭网桥和另一端口的累计值无法分清两路流量。把转发路径两端同时填入也会改变计量口径。
 - 节点详情的“待核对”对应公开 JSON 中的 `traffic_needs_review: true`。当前计费接口不可用、混合网桥计数重叠或出现无法完整比较的读数时，请核对出口记录后收费。旧快照只留下上期起点、无法确定上期最后一次读数时，新账期首报建立基线并提示核对。升级切换口径、接口销毁或宿主机重启前未采到的字节也可能无法还原。
-- 旧版 `stats.json` 按文件中的 `updated` 时间推断已有基线的周期。缺少该时间时会保留已有的非零基线。主文件缺失或损坏时，服务端会尝试读取旧版留下的 `stats.json~`。旧文件已混入上期流量时，升级无法还原准确的月初读数。
+- 旧版 `stats.json` 按文件中的 `updated` 时间推断已有基线的周期。缺少该时间时会保留已有的非零基线。从 2.0.1 升级时，如果快照只保存了账期起点，离线节点的本期用量可能暂显为 0。同一账期内，客户端再次上报连续的累计读数后，面板会显示从该起点算起的用量。主文件缺失或损坏时，服务端会尝试读取旧版留下的 `stats.json~`。旧文件已混入上期流量时，升级无法还原准确的月初读数。
 - `sslcerts.port` 自动限制在 `1-65535`。新增或修改服务监测时，支持的类型是 `http`、`https`、`tcp`，地址中指定的端口须在 `1–65535` 范围内。
 - `interval` 最小为 1 秒；Watchdog 中表示通知冷却时间，不是客户端采集间隔。
 - 配置写入前会创建 `config.json.bak-*`，最多保留 10 份。
@@ -312,7 +312,7 @@ username='节点一号'&name='上海节点'&location='中国 🇨🇳'&type='云
 
 ### SSL 证书
 
-证书检查使用 Go `crypto/tls`。服务端记录签发机构、到期时间、剩余天数和域名匹配状态。证书页优先显示签发者的组织名，缺少组织名时显示通用名。7、3、1 天三个到期提醒档位各有 20 小时冷却，域名不匹配提醒有 24 小时冷却。通知时间随 `stats.json` 保存，重启后会重新检查证书并沿用已有冷却时间。
+证书检查使用 Go `crypto/tls`。服务端记录签发机构、到期时间、剩余天数和域名匹配状态。证书页显示 Google、ZeroSSL、Let's Encrypt 等已识别的品牌名。其他签发机构显示组织名，缺少组织名时显示通用名。7、3、1 天三个到期提醒档位各有 20 小时冷却，域名不匹配提醒有 24 小时冷却。通知时间随 `stats.json` 保存，重启后会重新检查证书并沿用已有冷却时间。
 
 回调默认校验 HTTPS 证书。仅在必须兼容自签名回调服务时设置：
 
