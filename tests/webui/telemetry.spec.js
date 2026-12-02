@@ -506,7 +506,8 @@ test('latency range endpoints include fast and slow successes in the histogram, 
   await expect(low).toHaveValue('20');
   await expect(high).toHaveValue('80');
   await expect(marker).toHaveAttribute('data-hits', '0');
-  await page.getByRole('button', { name: '重置', exact: true }).click();
+  await low.press('Home');
+  await high.press('End');
   const interval = page.locator('[data-range-value]');
   await expect(interval).toHaveText('全部延迟');
   await expect(values).toHaveText(['<1 ms', '1 ms', '300 ms', '301 ms', '423 ms']);
@@ -566,7 +567,7 @@ test('reported service targets drive columns, pooled region medians and latency 
   await expect(sg).toHaveAttribute('data-color-ms', '30.5');
   await expect(sg).toHaveAttribute('data-band', 'green');
 
-  await page.getByRole('button', { name: '重置', exact: true }).click();
+  await page.getByRole('slider', { name: '延迟上限' }).press('End');
   await expect(page.locator('#smHitStats')).toHaveText('命中 3 个节点 · 2 个地区');
   await expect(page.locator('#smRegions [data-region="SG"] .sm-reading')).toHaveText(['30.5', '55.5', '75.5']);
   await expect(us).toHaveAttribute('data-color-ms', '200.5');
@@ -584,13 +585,15 @@ test('reported service targets drive columns, pooled region medians and latency 
 });
 
 for (const width of [1280, 390]) {
-  test(`selected service region survives readings leaving its range at ${width}px`, async ({ page }) => {
+  test(`service range and region selection survive polling and config reloads at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 810 });
     const servers = [
       { name: 'Singapore node', location: 'SG', online4: true, custom: 'probe=40' },
       { name: 'US node', location: 'US', online4: true, custom: 'probe=50' }
     ];
-    await openWithStats(page, servers);
+    let stats = { servers };
+    await page.route('**/json/stats.json*', route => route.fulfill({ json: stats }));
+    await page.goto('/');
     await page.getByRole('button', { name: '服务', exact: true }).click();
     const marker = page.locator('.smgeo-marker[data-region="SG"]');
     const region = page.locator('#smRegions [data-region="SG"]');
@@ -619,10 +622,24 @@ for (const width of [1280, 390]) {
     await low.press('Home');
     await expect(names).toHaveText(['Singapore node']);
 
+    stats = { reload: true };
+    await update();
+    await expect(clear).toBeVisible();
+    await expect(names).toHaveText(['Singapore node']);
+
+    stats = { reload: true, servers, monitor_targets: ['new target', 'probe'] };
+    await update();
+    await expect(page.locator('#smList .sml-col-label')).toHaveText(['节点', '地区', 'new target', 'probe']);
+    await expect(page.locator('[data-range-value]')).toHaveText('≤80 ms');
+    await expect(clear).toBeVisible();
+    await expect(names).toHaveText(['Singapore node']);
+
     servers.shift();
     await update();
     await expect(names).toHaveText(['US node']);
     await expect(clear).toBeHidden();
+    await expect(page.locator('#smListCard')).toBeVisible();
+    await expect(page.locator('[data-range-value]')).toHaveText('≤80 ms');
   });
 }
 

@@ -145,8 +145,8 @@ function osClass(os){
   if(v.includes('amazon')) return pick('amazon');
   if(v.includes('freebsd')) return pick('freebsd');
   if(v.includes('openbsd')) return pick('openbsd');
-  if(v.includes('netbsd') || v.includes('bsd')) return pick('bsd');
-  if(v.includes('darwin') || v.includes('macos') || v.includes('os x') || v.includes('osx') || v.includes('apple') || v.includes('mac')) return pick('darwin');
+  if(v.includes('bsd')) return pick('bsd');
+  if(v.includes('darwin') || v.includes('os x') || v.includes('osx') || v.includes('apple') || v.includes('mac')) return pick('darwin');
   if(v.includes('win')) return pick('windows');
   if(v.includes('linux')) return pick('linux');
   return pick(v.replace(/[^a-z0-9_-]+/g,'-').slice(0,20));
@@ -167,8 +167,8 @@ function osLabel(os){
   if(v.includes('suse')) return 'SUSE Linux';
   if(v.includes('freebsd')) return 'FreeBSD';
   if(v.includes('openbsd')) return 'OpenBSD';
-  if(v.includes('netbsd') || v.includes('bsd')) return 'BSD';
-  if(v.includes('darwin') || v.includes('macos') || v.includes('os x') || v.includes('osx') || v.includes('apple') || v.includes('mac')) return 'macOS';
+  if(v.includes('bsd')) return 'BSD';
+  if(v.includes('darwin') || v.includes('os x') || v.includes('osx') || v.includes('apple') || v.includes('mac')) return 'macOS';
   if(v.includes('win')) return 'Windows';
   if(v.includes('linux')) return 'Linux';
   return String(os).charAt(0).toUpperCase() + String(os).slice(1);
@@ -240,10 +240,15 @@ async function fetchData(){
     const data = await res.json();
     if(request < lastStatsResponse) return;
     lastStatsResponse = request;
-    const canRefreshDetail = S.openDetailKey && Array.isArray(data.servers);
-    if(data.reload && !canRefreshDetail && !shouldSuppressStatsReload()) {
-      location.reload();
-      return;
+    if(data.reload){
+      const hasSnapshot = Array.isArray(data.servers);
+      if(S.activeTab === 'monitors'){
+        // A reload notice alone cannot replace the current service data.
+        if(!hasSnapshot) return;
+      }else if(!(S.openDetailKey && hasSnapshot) && !shouldSuppressStatsReload()){
+        location.reload();
+        return;
+      }
     }
     S.updated = Number(data.updated || 0);
     const occurrences = new Map();
@@ -1199,9 +1204,9 @@ function renderConfigList(){
   list.style.height = lockedHeight > 0 ? `${lockedHeight}px` : '';
   document.querySelectorAll('#configTypeTabs button').forEach(btn => btn.classList.toggle('active', btn.dataset.type === S.admin.selectedType));
   list.innerHTML = visibleItems.map(({ item, index }) => {
-    const badge = def.badge(item, index);
+    const badge = def.badge(item);
     const selected = S.admin.selectedIndex === index;
-    return `<button type="button" class="config-row${selected ? ' active' : ''}" data-index="${index}"${selected ? ' aria-current="true"' : ''}><span><span class="name">${esc(def.title(item, index))}</span><span class="meta">${esc(def.meta(item, index))}</span></span><span class="badge ${badge.cls}">${esc(badge.text)}</span></button>`;
+    return `<button type="button" class="config-row${selected ? ' active' : ''}" data-index="${index}"${selected ? ' aria-current="true"' : ''}><span><span class="name">${esc(def.title(item))}</span><span class="meta">${esc(def.meta(item))}</span></span><span class="badge ${badge.cls}">${esc(badge.text)}</span></button>`;
   }).join('') || `<div class="empty-state">${query.trim() ? `未找到匹配的${def.label}配置` : def.empty}</div>`;
 }
 function scrollConfigEditorIntoView(){
@@ -1322,7 +1327,7 @@ async function writeConfigItem(remove){
   const key = S.admin.selectedType, index = S.admin.selectedIndex;
   const def = activeConfigDef();
   const item = remove ? configItems()[index] : formConfigItem();
-  if(remove && (!item || !confirm(`删除${def.label} ${def.title(item, index)}？`))) return;
+  if(remove && (!item || !confirm(`删除${def.label} ${def.title(item)}？`))) return;
   const inputs = () => Array.from($('configFields').querySelectorAll('input, textarea'));
   const submitted = new Map(inputs().map(input => [input, configInputValue(input)]));
   const query = activeConfigQuery();

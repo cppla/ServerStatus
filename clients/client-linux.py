@@ -97,7 +97,7 @@ def get_memory():
         match = re_parser.match(line)
         if not match:
             continue
-        key, value = match.groups(['key', 'value'])
+        key, value = match.groups()
         result[key] = int(value)
     total = result['MemTotal']
     available = result.get('MemAvailable')
@@ -246,21 +246,23 @@ def normalize_cpu_model(value):
     return re.sub(r'\s+', ' ', str(value or '')).strip()[:160]
 
 def is_generic_cpu_model(value):
-    v = normalize_cpu_model(value).lower().replace('-', '').replace('_', '').replace(' ', '')
+    v = value.lower().replace('-', '').replace('_', '').replace(' ', '')
     return v in ('', 'unknown', 'x8664', 'amd64', 'i386', 'i686', 'aarch64', 'arm64') or v.startswith('armv')
+
+def collect_cpu_fields(lines, result):
+    for line in lines:
+        key, separator, value = line.partition(':')
+        key = key.strip().lower()
+        if separator and key not in result:
+            value = normalize_cpu_model(value)
+            if value:
+                result[key] = value
 
 def get_lscpu_info():
     result = {}
     try:
         output = subprocess.check_output(['lscpu'], stderr=subprocess.DEVNULL, timeout=2).decode(errors='ignore')
-        for line in output.splitlines():
-            if ':' not in line:
-                continue
-            key, value = line.split(':', 1)
-            key = key.strip().lower()
-            value = normalize_cpu_model(value)
-            if value and key not in result:
-                result[key] = value
+        collect_cpu_fields(output.splitlines(), result)
     except Exception:
         pass
     return result
@@ -269,14 +271,7 @@ def get_cpuinfo_values():
     result = {}
     try:
         with open('/proc/cpuinfo') as f:
-            for line in f:
-                if ':' not in line:
-                    continue
-                key, value = line.split(':', 1)
-                key = key.strip().lower()
-                value = normalize_cpu_model(value)
-                if value and key not in result:
-                    result[key] = value
+            collect_cpu_fields(f, result)
     except Exception:
         pass
     return result

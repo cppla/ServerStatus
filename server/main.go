@@ -33,8 +33,8 @@ func main() {
 	flag.StringVar(&legacyBind, "b", "", "agent bind address (legacy shorthand)")
 	flag.IntVar(&legacyPort, "port", 0, "agent TCP port (legacy compatibility)")
 	flag.IntVar(&legacyPort, "p", 0, "agent TCP port (legacy shorthand)")
-	flag.BoolVar(&opts.Verbose, "verbose", envBool("VERBOSE", false), "verbose HTTP logging")
-	flag.BoolVar(&opts.Verbose, "v", envBool("VERBOSE", false), "verbose HTTP logging (shorthand)")
+	flag.BoolVar(&opts.Verbose, "verbose", envBool("VERBOSE"), "verbose HTTP logging")
+	flag.BoolVar(&opts.Verbose, "v", envBool("VERBOSE"), "verbose HTTP logging (shorthand)")
 	flag.BoolVar(&printVersion, "version", false, "print version and exit")
 	flag.Parse()
 
@@ -53,7 +53,7 @@ func main() {
 	}
 	opts.AdminToken = os.Getenv("ADMIN_TOKEN")
 	opts.CORSOrigin = os.Getenv("ADMIN_CORS_ORIGIN")
-	opts.InsecureCallbackTLS = envBool("INSECURE_CALLBACK_TLS", false)
+	opts.InsecureCallbackTLS = envBool("INSECURE_CALLBACK_TLS")
 
 	if err := os.MkdirAll(filepath.Dir(opts.StatsPath), 0o755); err != nil {
 		fatalf("create stats directory: %v", err)
@@ -120,15 +120,8 @@ func envOr(name, fallback string) string {
 	return fallback
 }
 
-func envBool(name string, fallback bool) bool {
-	value := strings.TrimSpace(os.Getenv(name))
-	if value == "" {
-		return fallback
-	}
-	parsed, err := strconv.ParseBool(value)
-	if err != nil {
-		return fallback
-	}
+func envBool(name string) bool {
+	parsed, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv(name)))
 	return parsed
 }
 

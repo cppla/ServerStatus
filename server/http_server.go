@@ -269,7 +269,6 @@ func (a *App) updateCollectionHandler(c *gin.Context, key string) {
 			return &APIError{Status: 404, Message: collectionSpecs[key].itemName + " was not found", Details: map[string]any{"id": id}}
 		}
 		items[index] = item
-		doc[key] = items
 		updatedIndex = index
 		return nil
 	})

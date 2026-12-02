@@ -170,10 +170,9 @@ body.light .load-core-bubble{background:color-mix(in srgb,var(--accent) 8%,#fff)
 #serversTable thead th:nth-child(9),#serversTable tbody td:nth-child(9){
 	min-width:20ch !important; /* 保留自动宽度，但不小于此值 */
 	text-align:center;
-	font-variant-numeric:tabular-nums;
 }
 #serversTable thead th:nth-child(2),#serversTable tbody td:nth-child(2){
-	width:134px!important;min-width:134px!important;max-width:134px!important;text-align:center;padding-left:.35rem!important;padding-right:.35rem!important;font-variant-numeric:tabular-nums;
+	width:134px!important;min-width:134px!important;max-width:134px!important;text-align:center;padding-left:.35rem!important;padding-right:.35rem!important;
 }
 #serversTable thead th:nth-child(1),#serversTable tbody td:nth-child(1){
 	width:46px!important;min-width:46px!important;max-width:46px!important;text-align:center;padding-left:0!important;padding-right:0!important;
@@ -187,6 +186,7 @@ body.light .load-core-bubble{background:color-mix(in srgb,var(--accent) 8%,#fff)
 	margin:0 auto;
 	justify-content:center;
 }
+.cards{display:none}
 .cards .card{border:1px solid var(--border);border-radius:12px;padding:.75rem .85rem;background:linear-gradient(145deg,var(--bg),var(--bg-alt));display:flex;flex-direction:column;gap:.45rem;position:relative;}
 .cards .card.alert-critical{border-color:rgba(239,68,68,.6);background:linear-gradient(180deg, rgba(239,68,68,.22), rgba(239,68,68,.12)), var(--bg-alt);box-shadow:0 0 0 1px rgba(239,68,68,.48),0 6px 18px -6px rgba(239,68,68,.28);}
 .cards .card.alert-warning{border-color:rgba(245,158,11,.55);background:linear-gradient(180deg, rgba(245,158,11,.16), rgba(245,158,11,.08)), var(--bg-alt);box-shadow:0 0 0 1px rgba(245,158,11,.32),0 6px 18px -8px rgba(245,158,11,.22);}
@@ -368,7 +368,7 @@ th[data-sort].sorted-desc:after{border-top-color:var(--accent);opacity:1}
 @media (max-width:700px){
 	.ops-overview{display:none}
 	#panel-servers .table-wrap,#panel-ssl .table-wrap{display:none}
-	#serversCards,#sslCards{display:grid!important;grid-template-columns:1fr;gap:.75rem;margin-top:.5rem}
+	.cards{display:grid;grid-template-columns:1fr;gap:.75rem;margin-top:.5rem}
 }
 @media (max-width:640px){
 	.ops-toolbar{align-items:stretch}

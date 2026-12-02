@@ -101,7 +101,7 @@ func (a *App) StartBackground() {
 
 func (a *App) Close() {
 	a.cancel()
-	a.disconnectAll("Server shutting down...")
+	a.disconnectAll()
 	_ = a.PersistStats()
 }
 
@@ -252,7 +252,7 @@ func sameServerIdentity(left, right ServerConfig) bool {
 	return left.Username == right.Username && left.Name == right.Name && left.Type == right.Type && left.Host == right.Host && left.Location == right.Location
 }
 
-func (a *App) disconnectAll(reason string) {
+func (a *App) disconnectAll() {
 	a.nodeMu.Lock()
 	connections := make([]net.Conn, 0)
 	for _, node := range a.nodes {
@@ -270,9 +270,7 @@ func (a *App) disconnectAll(reason string) {
 	}
 	a.nodeMu.Unlock()
 	for _, conn := range connections {
-		if reason != "" {
-			_, _ = conn.Write([]byte(reason + "\n"))
-		}
+		_, _ = conn.Write([]byte("Server shutting down...\n"))
 		_ = conn.Close()
 	}
 }
@@ -634,12 +632,6 @@ func snapshotInt64(value any) (int64, bool) {
 	case json.Number:
 		parsed, err := number.Int64()
 		return parsed, err == nil
-	case float64:
-		return int64(number), number == math.Trunc(number) && number >= math.MinInt64 && number < float64(math.MaxInt64)
-	case int64:
-		return number, true
-	case int:
-		return int64(number), true
 	case string:
 		parsed, err := strconv.ParseInt(number, 10, 64)
 		return parsed, err == nil

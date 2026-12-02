@@ -3,7 +3,7 @@ FROM alpine:3.22.8
 WORKDIR /app
 
 # Runtime deps for client-linux.py and client-psutil.py
-RUN apk add --no-cache python3 py3-psutil iproute2 procps
+RUN apk add --no-cache python3 py3-psutil iproute2-ss
 
 COPY clients/client-linux.py /app/client-linux.py
 COPY clients/client-psutil.py /app/client-psutil.py

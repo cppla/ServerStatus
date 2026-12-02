@@ -112,8 +112,9 @@
     const lower = root.querySelector('[data-bound=low]'), upper = root.querySelector('[data-bound=high]');
     const empty = root.querySelector('.smr-empty');
     const chart = histogram(root.querySelector('svg'), id + '-gradient');
-    let low = limit(options.low ?? 20, first, last);
-    let high = limit(options.high ?? 80, low, last);
+    const initialLow = limit(options.low ?? 20, first, last);
+    const initialHigh = limit(options.high ?? 80, initialLow, last);
+    let low = initialLow, high = initialHigh;
     let drag = null;
     output.setAttribute('for', `${id}-low ${id}-high`);
     // The output is visible, while each native slider announces its own changing value.
@@ -138,7 +139,7 @@
     }
     lower.addEventListener('input', () => change(limit(lower.valueAsNumber, first, high), high));
     upper.addEventListener('input', () => change(low, limit(upper.valueAsNumber, low, last)));
-    reset.addEventListener('click', () => change(first, last));
+    reset.addEventListener('click', () => change(initialLow, initialHigh));
 
     function updatePointer(x, released = false) {
       const rect = rail.getBoundingClientRect();
@@ -179,11 +180,15 @@
       const rect = rail.getBoundingClientRect();
       const value = first + (e.clientX - rect.left) / rect.width * (last - first);
       const lowDistance = Math.abs(value - low), highDistance = Math.abs(value - high);
-      const knobRadius = 12 * (last - first) / rect.width;
+      const inside = value > low && value < high;
+      let knobRadius = (e.pointerType === 'touch' ? 22 : 12) * (last - first) / rect.width;
+      // Reserve the middle of a narrow interval for panning even when the handle hit areas overlap.
+      if (inside) knobRadius = Math.min(knobRadius, (high - low) * .4);
       const nearKnob = Math.min(lowDistance, highDistance) <= knobRadius;
       let input = lowDistance < highDistance || (lowDistance === highDistance && value <= low) ? lower : upper;
       if (low === high && nearKnob) input = null;
-      const canPan = !nearKnob && value > low && value < high;
+      // A full interval cannot pan. An interior drag adjusts the nearer endpoint instead.
+      const canPan = (low > first || high < last) && !nearKnob && inside;
       drag = {id:e.pointerId, start:e.clientX, input, low, high, canPan, panning:false,
         offset:nearKnob ? value - (input === upper ? high : low) : 0};
       track.setPointerCapture(e.pointerId);

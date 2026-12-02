@@ -198,8 +198,9 @@ test('lifting or cancelling a second touch preserves the active latency drag', a
   await input.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
   await page.goto('/');
   await page.getByRole('button', { name: '服务', exact: true }).click();
-  await page.getByRole('button', { name: '重置', exact: true }).click();
   const lower = page.getByRole('slider', { name: '延迟下限' });
+  await lower.press('Home');
+  await page.getByRole('slider', { name: '延迟上限' }).press('End');
   const rail = await page.locator('.smr-rail').boundingBox();
   const touch = (type, id, ms) => input.send('Input.dispatchTouchEvent', {
     type,

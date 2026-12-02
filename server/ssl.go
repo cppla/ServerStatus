@@ -115,10 +115,7 @@ func (a *App) executeSSLCheck(key string, state *CertState) {
 	config := state.Config
 	result, err := checkCertificate(config)
 	now := time.Now()
-	type notification struct {
-		message string
-	}
-	alerts := make([]notification, 0, 2)
+	var alerts []string
 
 	a.certMu.Lock()
 	if a.certs[key] != state {
@@ -136,7 +133,7 @@ func (a *App) executeSSLCheck(key string, state *CertState) {
 	state.LastError = ""
 	if config.Callback != "" && result.Mismatch && (state.LastAlarmMismatch.IsZero() || now.Sub(state.LastAlarmMismatch) >= 24*time.Hour) {
 		state.LastAlarmMismatch = now
-		alerts = append(alerts, notification{message: fmt.Sprintf("【SSL证书域名不匹配】%s(%s) 证书域名与配置不一致", config.Name, config.Domain)})
+		alerts = append(alerts, fmt.Sprintf("【SSL证书域名不匹配】%s(%s) 证书域名与配置不一致", config.Name, config.Domain))
 	}
 	days := certificateDaysLeft(result.ExpireTS, now)
 	if config.Callback != "" {
@@ -152,11 +149,13 @@ func (a *App) executeSSLCheck(key string, state *CertState) {
 		if lastAlarm != nil && (lastAlarm.IsZero() || now.Sub(*lastAlarm) >= 20*time.Hour) {
 			*lastAlarm = now
 			expire := time.Unix(result.ExpireTS, 0).UTC().Format("2006-01-02 15:04:05")
-			message := fmt.Sprintf("【SSL证书提醒】%s(%s) 将在 %d 天内(%s UTC) 到期", config.Name, config.Domain, days, expire)
+			var message string
 			if days <= 0 {
 				message = fmt.Sprintf("【SSL证书提醒】%s(%s) 已于 %s UTC 到期", config.Name, config.Domain, expire)
+			} else {
+				message = fmt.Sprintf("【SSL证书提醒】%s(%s) 将在 %d 天内(%s UTC) 到期", config.Name, config.Domain, days, expire)
 			}
-			alerts = append(alerts, notification{message: message})
+			alerts = append(alerts, message)
 		}
 	}
 	a.certMu.Unlock()
@@ -166,8 +165,8 @@ func (a *App) executeSSLCheck(key string, state *CertState) {
 			a.logger.Printf("persist SSL notification cooldown for %q: %v", config.Name, err)
 		}
 	}
-	for _, alert := range alerts {
-		if err := a.sendCallback(config.Callback, alert.message, "ServerStatusSSL"); err != nil {
+	for _, message := range alerts {
+		if err := a.sendCallback(config.Callback, message, "ServerStatusSSL"); err != nil {
 			a.logger.Printf("SSL certificate %q callback: %v", config.Name, err)
 		}
 	}

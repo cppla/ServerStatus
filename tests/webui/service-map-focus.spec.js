@@ -17,12 +17,13 @@ for (const width of [390, 1280]) {
     const sg = page.locator('#smRegions [data-region=SG]');
     const jp = page.locator('#smRegions [data-region=JP]');
     const reset = page.getByRole('button', { name: '重置', exact: true });
+    await page.getByRole('slider', { name: '延迟上限' }).press('ArrowLeft');
     await sg.focus();
     servers[0].custom = 'probe=31';
     await page.evaluate(() => fetchData());
     await expect(sg).toBeFocused();
 
-    servers[0].custom = 'probe=82';
+    servers[0].custom = 'probe=80';
     await page.evaluate(() => fetchData());
     await expect(sg).toBeDisabled();
     await expect(jp).toBeFocused();
@@ -98,8 +99,40 @@ test('a region can be selected when readings refresh between press and release',
   await expect(page.locator('#smList tbody th')).toHaveText(['Japan', 'Singapore', 'Singapore 2']);
 });
 
-test.describe('mobile map rotation', () => {
+test.describe('mobile service map', () => {
   test.use({ viewport: {width: 390, height: 844}, hasTouch: true, isMobile: true });
+
+  test('map medians keep the same colors as matching node readings after rotation', async ({ page }) => {
+    await openServiceMap(page, [
+      { name:'singapore', location:'SG', online4:true, custom:'联通=8;移动=65;电信=120' },
+      { name:'japan', location:'JP', online4:true, custom:'联通=failed;移动=65;电信=120' }
+    ]);
+    await page.getByRole('slider', { name:'延迟下限' }).press('Home');
+    await page.getByRole('slider', { name:'延迟上限' }).press('End');
+    const mapValues = page.locator('#smRegions [data-region=SG] .sm-reading');
+    const unavailable = page.locator('#smRegions [data-region=JP] .sm-reading').first();
+    await expect(mapValues).toHaveText(['8', '65', '120']);
+    await expect(unavailable).toHaveText('—');
+    const backgrounds = cells => cells.evaluateAll(items => items.map(el => getComputedStyle(el).backgroundColor));
+    const mapColors = await backgrounds(mapValues);
+    const [emptyColor] = await backgrounds(unavailable);
+    expect(emptyColor).toBe('rgba(0, 0, 0, 0)');
+    expect(new Set(mapColors).size).toBe(3);
+    expect(mapColors).not.toContain(emptyColor);
+
+    await page.getByRole('button', { name:'列表', exact:true }).tap();
+    const row = page.getByRole('row').filter({ has:page.getByRole('rowheader', { name:'singapore' }) });
+    const listValues = row.locator('.sml-measure');
+    await expect(listValues).toHaveText(['8 ms', '65 ms', '120 ms']);
+    expect(await backgrounds(listValues)).toEqual(mapColors);
+
+    await page.setViewportSize({ width:844, height:390 });
+    await expect(mapValues.first()).toBeVisible();
+    await expect(listValues.first()).toBeVisible();
+    expect(await backgrounds(mapValues)).toEqual(mapColors);
+    expect(await backgrounds(listValues)).toEqual(mapColors);
+    await expect(unavailable).toHaveCSS('background-color', emptyColor);
+  });
 
   test('returning to the portrait list releases an open map picker', async ({ page }) => {
     const servers = ['SG', 'BE', 'DE'].map(location => ({ name: location, location, online4: true, custom: 'probe=30' }));

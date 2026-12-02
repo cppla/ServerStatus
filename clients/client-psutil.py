@@ -220,18 +220,16 @@ def normalize_cpu_model(value):
     return " ".join(str(value or "").split())[:160]
 
 def is_generic_cpu_model(value):
-    v = normalize_cpu_model(value).lower().replace('-', '').replace('_', '').replace(' ', '')
+    v = value.lower().replace('-', '').replace('_', '').replace(' ', '')
     return v in ('', 'unknown', 'x8664', 'amd64', 'i386', 'i686', 'aarch64', 'arm64') or v.startswith('armv')
 
-def get_platform_cpu_vendor():
-    values = [
-        platform.processor(),
-        getattr(platform.uname(), 'processor', ''),
-        platform.machine(),
-        getattr(platform.uname(), 'machine', ''),
-        platform.platform(),
-    ]
-    text = " ".join(normalize_cpu_model(v).lower() for v in values)
+def get_cpu_model():
+    processor = platform.processor()
+    model = normalize_cpu_model(processor)
+    if not is_generic_cpu_model(model):
+        return model
+    machine = platform.machine()
+    text = ' '.join((model, normalize_cpu_model(machine), normalize_cpu_model(platform.platform()))).lower()
     if 'genuineintel' in text:
         return 'GenuineIntel'
     if 'authenticamd' in text:
@@ -240,24 +238,11 @@ def get_platform_cpu_vendor():
         return 'Intel'
     if 'amd' in text:
         return 'AMD'
-    if sys.platform.startswith('darwin') and platform.machine().lower() in ('arm64', 'aarch64'):
+    if sys.platform.startswith('darwin') and machine.lower() in ('arm64', 'aarch64'):
         return 'Apple'
     if any(token in text for token in ('aarch64', 'arm64', 'armv7', 'armv8', ' arm ')):
         return 'ARM'
-    return ''
-
-def get_platform_cpu_arch():
-    return normalize_cpu_model(platform.machine() or platform.processor() or platform.architecture()[0])
-
-def get_cpu_model():
-    for value in (platform.processor(), getattr(platform.uname(), 'processor', '')):
-        value = normalize_cpu_model(value)
-        if value and not is_generic_cpu_model(value):
-            return value
-    vendor = normalize_cpu_model(get_platform_cpu_vendor())
-    if vendor:
-        return vendor
-    return get_platform_cpu_arch()
+    return normalize_cpu_model(machine or processor or platform.architecture()[0])
 
 def get_os_name():
     try:
@@ -481,33 +466,28 @@ def linux_socket_process_counts():
 
 
 def tupd():
-    '''
-    tcp, udp, process, thread count: for view ddcc attack , then send warning
-    :return:
-    '''
     try:
         if sys.platform.startswith("linux"):
             return linux_socket_process_counts()
-        elif sys.platform.startswith("darwin") is True:
+        if sys.platform.startswith("darwin"):
             t = int(os.popen('lsof -nP -iTCP  | wc -l').read()[:-1]) - 1
             u = int(os.popen('lsof -nP -iUDP  | wc -l').read()[:-1]) - 1
-            p = len(psutil.pids())
+            pids = psutil.pids()
             d = 0
-            for k in psutil.pids():
+            for k in pids:
                 try:
                     d += psutil.Process(k).num_threads()
                 except:
                     pass
 
-        elif sys.platform.startswith("win") is True:
+        elif sys.platform.startswith("win"):
             t = int(os.popen('netstat -an|find "TCP" /c').read()[:-1])-1
             u = int(os.popen('netstat -an|find "UDP" /c').read()[:-1])-1
-            p = len(psutil.pids())
-            # if you find cpu is high, please set d=0
-            d = sum([psutil.Process(k).num_threads() for k in psutil.pids()])
+            pids = psutil.pids()
+            d = sum(psutil.Process(k).num_threads() for k in pids)
         else:
-            t,u,p,d = 0,0,0,0
-        return t,u,p,d
+            return 0, 0, 0, 0
+        return t, u, len(pids), d
     except:
         return 0,0,0,0
 
@@ -642,8 +622,6 @@ def get_disk_io_counters():
 
 def _disk_io():
     """Report system-wide byte deltas per sampling interval."""
-    if sys.platform.startswith('win'):
-        return
     previous = {}
     while True:
         try:
@@ -663,8 +641,9 @@ def _disk_io():
 def get_realtime_data():
     for host, mark in ((CU, '10010'), (CT, '189'), (CM, '10086')):
         threading.Thread(target=_ping_thread, args=(host, mark, PROBEPORT), daemon=True).start()
-    for target in (_net_speed, _disk_io):
-        threading.Thread(target=target, daemon=True).start()
+    threading.Thread(target=_net_speed, daemon=True).start()
+    if not sys.platform.startswith('win'):
+        threading.Thread(target=_disk_io, daemon=True).start()
 
 
 def monitor_target(kind, target):

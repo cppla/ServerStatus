@@ -87,7 +87,7 @@ body.light #panel-monitors {
 }
 .sm-region-count { color: var(--sm-muted); }
 .sm-reading { font-weight: 580; }
-.sm-reading[data-latency-band]:not([data-latency-band=none])::before,
+.sm-reading:not([data-latency-band=none])::before,
 .sml-hit .sml-measure::before,
 #smLatencyLegend span::before {
   content: ''; display: inline-block; width: 6px; height: 6px; margin-inline-end: 5px;
@@ -99,6 +99,7 @@ body.light #panel-monitors {
 [data-latency-band=amber] { --lat-color: var(--lat-amber); }
 [data-latency-band=ochre] { --lat-color: var(--lat-ochre); }
 [data-latency-band=none] { --lat-color: var(--lat-none); }
+[data-latency-band] { --lat-wash: color-mix(in srgb, var(--lat-color) 10%, var(--bg-alt)); }
 .sm-legend {
   display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 14px;
   padding: 9px var(--sm-inset); border-top: 1px solid var(--sm-hairline);
@@ -161,6 +162,13 @@ body.light #panel-monitors {
   #smRegions button { min-height: 36px; font-size: 12px; }
   .sm-region-name { gap: 7px; }
   .sm-list-actions button { min-height: 30px; }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .sm-reading:not([data-latency-band=none]) {
+    justify-self: end; max-width: calc(100% + 4px); padding: 2px 3px; margin-inline-end: -3px;
+    border-radius: 4px; background: var(--lat-wash); overflow-wrap: anywhere;
+  }
+  .sm-reading:not([data-latency-band=none])::before { margin-inline-end: 3px; }
 }
 
 #panel-monitors {

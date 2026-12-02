@@ -47,6 +47,37 @@ for (const width of [390, 715, 1280]) {
   });
 }
 
+for (const width of [960, 1280]) {
+  test(`mouse can pan a narrow interval and still adjust each handle at ${width}px`, async ({ page }) => {
+    await openServices(page, width);
+    const upper = page.getByRole('slider', { name: '延迟上限' });
+    await upper.press('Home');
+    for (let i = 0; i < 8; i++) await upper.press('ArrowRight');
+    const range = page.locator('[data-range-value]');
+    await expect(range).toHaveText('20 – 28 ms');
+    const rail = await page.locator('.smr-rail').boundingBox();
+    const x = ms => rail.x + rail.width * ms / 301;
+    const y = rail.y + rail.height / 2;
+    async function drag(from, to) {
+      await page.mouse.move(x(from), y);
+      await page.mouse.down();
+      await page.mouse.move(x(to), y);
+      await page.mouse.up();
+    }
+    const cursors = await page.evaluate(({xs, y}) => xs.map(x => {
+      const hit = document.elementFromPoint(x, y);
+      return getComputedStyle(hit, hit.matches('.smr-fill') ? '::after' : null).cursor;
+    }), {xs:[x(20), x(24), x(28)], y});
+    expect(cursors).toEqual(['pointer', 'grab', 'pointer']);
+    await drag(24, 64);
+    await expect(range).toHaveText('60 – 68 ms');
+    await drag(68, 72);
+    await expect(range).toHaveText('60 – 72 ms');
+    await drag(60, 55);
+    await expect(range).toHaveText('55 – 72 ms');
+  });
+}
+
 for (const width of [390, 1280]) {
   test(`backward keyboard navigation keeps service controls below the sticky navigation at ${width}px`, async ({ page }) => {
     await openServices(page, width);
@@ -70,3 +101,58 @@ for (const width of [390, 1280]) {
     await expect(page.locator('.smr-reset')).toBeFocused();
   });
 }
+
+test.describe('mobile touch range', () => {
+  test.use({ isMobile: true, hasTouch: true });
+
+  test('fingers can grab either handle and narrow the range again after reset', async ({ page }) => {
+    await openServices(page, 390);
+    const lower = page.getByRole('slider', { name: '延迟下限' });
+    const upper = page.getByRole('slider', { name: '延迟上限' });
+    const range = page.locator('[data-range-value]');
+    const rail = page.locator('.smr-rail');
+    await rail.scrollIntoViewIfNeeded();
+    const box = await rail.boundingBox();
+    const x = ms => box.x + box.width * ms / 301;
+    const centerY = box.y + box.height / 2;
+    const input = await page.context().newCDPSession(page);
+    async function drag(from, to, y = centerY) {
+      for (const [type, point] of [['touchStart', from], ['touchMove', to], ['touchEnd', null]]) {
+        await input.send('Input.dispatchTouchEvent', { type, touchPoints: point === null ? [] : [{ x:point, y }] });
+      }
+    }
+
+    // Start on the inside edge of the upper handle's finger target.
+    await drag(x(80) - 17, x(110) - 17, centerY - 15);
+    await expect(lower).toHaveValue('20');
+    await expect(upper).toHaveValue('110');
+    await drag(x(20), x(70));
+    await expect(range).toHaveText('70 – 110 ms');
+    await expect(page.locator('#smHitStats')).toContainText('命中 5 个节点');
+    await expect(page.locator('#smList .sml-hit')).toHaveCount(5);
+
+    await page.getByRole('button', { name: '重置', exact: true }).tap();
+    await expect(range).toHaveText('20 – 80 ms');
+    await expect(lower).toHaveValue('20');
+    await expect(upper).toHaveValue('80');
+    await expect(page.locator('#smHitStats')).toContainText('命中 69 个节点');
+    await expect(page.locator('#smGeo [data-region=SG]')).toHaveAttribute('data-hits', '9');
+    await expect(page.locator('#smList .sml-hit')).toHaveCount(69 * 3 - 5);
+    await expect(page.locator('[data-bucket="18"]')).toHaveAttribute('data-selected', '0');
+    await expect(page.locator('[data-bucket="13"]')).toHaveAttribute('data-selected', '5');
+
+    await drag(x(20), x(50));
+    await drag(x(65), x(75));
+    await expect(range).toHaveText('60 – 90 ms');
+    await drag(x(60), x(0));
+    await drag(x(90), x(301));
+    await expect(range).toHaveText('全部延迟');
+    // A full-width interval cannot pan; dragging its interior should narrow it.
+    await drag(x(75), x(110));
+    await expect(lower).toHaveValue('110');
+    await expect(upper).toHaveValue('301');
+    await expect(page.locator('#smHitStats')).toContainText('命中 0 个节点');
+    await expect(page.locator('#smList .sml-hit')).toHaveCount(0);
+    await expect(page.locator('[data-bucket="18"]')).toHaveAttribute('data-selected', '0');
+  });
+});

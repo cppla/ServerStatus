@@ -388,7 +388,7 @@
   const views = new WeakMap();
   let nextTooltipId = 0;
 
-  function svg(tag, attributes, value) {
+  function svg(tag, attributes = {}, value) {
     const el = document.createElementNS(SVG, tag);
     for (const [name, attr] of Object.entries(attributes)) el.setAttribute(name, attr);
     if (value != null) el.textContent = value;
@@ -402,8 +402,8 @@
     layers.append(svg('path', {class:'smgeo-land', d:land, 'fill-rule':'evenodd'}), svg('path', {class:'smgeo-borders', d:borders}));
     const antarctic = svg('path',{class:'smgeo-land',d:antarctica,'fill-rule':'evenodd',style:'display:none'});
     layers.append(antarctic);
-    const points = svg('g', {class:'smgeo-points'});
-    const clusters = svg('g',{class:'smgeo-clusters'});
+    const points = svg('g');
+    const clusters = svg('g');
     map.append(layers,points,clusters);
     const note = document.createElement('span');
     note.className = 'smgeo-note';
@@ -523,7 +523,7 @@
     const halo = svg('circle', {class:'smgeo-match-ring',cx,cy});
     marker.append(...labels.map(label => label.group),
       svg('circle', {class:'smgeo-touch',cx,cy,r:8}),halo,ring,dot);
-    const record = {id,marker,labels,dot,ring,halo,hits:0,total:0,name:'',previewNames:'',medianText:'无读数',remainder:0,selected:false};
+    const record = {id,marker,labels,dot,ring,halo};
     function select() { if (record.selectable) view.select?.(id); }
     marker.addEventListener('click', select);
     marker.addEventListener('pointerenter', event => {

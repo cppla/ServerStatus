@@ -32,7 +32,7 @@ check_sys() {
     release="centos"
   elif grep -q -E -i "debian|ubuntu" /etc/issue; then
     release="debian"
-  elif grep -q -E -i "centonetstat -tunlps|red hat|redhat" /etc/issue; then
+  elif grep -q -E -i "centos|red hat|redhat" /etc/issue; then
     release="centos"
   elif grep -q -E -i "Arch|Manjaro" /etc/issue; then
     release="archlinux"
@@ -75,14 +75,23 @@ Download_Server_Status_server() {
   [[ ! -x "${server_file}/serverstatus" ]] && echo -e "${Error} ServerStatus Go 服务端安装失败 !" && exit 1
 }
 
-Download_Server_Status_client() {
-mkdir -p "${client_file}"
-wget -N --no-check-certificate "${github_prefix}/clients/client-linux.py"  -P "${client_file}"
-}
+Write_client_script() (
+  local script="${client_file}/client-linux.py" staged
+  mkdir -p "${client_file}" && staged=$(mktemp "${client_file}/.client-linux.XXXXXX") || return 1
+  trap 'rm -f "$staged"' EXIT
+  if [[ -f "${script}" ]]; then
+    cp -p "${script}" "${staged}" || return 1
+  else
+    chmod =rw "${staged}" || return 1
+  fi
+  if [[ $1 != set ]]; then
+    wget --no-check-certificate "${github_prefix}/clients/client-linux.py" -O "${staged}" || return 1
+  fi
+  Client_config "$1" "${staged}" && mv -f "${staged}" "${script}"
+)
 
 Download_Server_Status_Service() {
-  mode=$1
-  [[ -z ${mode} ]] && mode="server"
+  local mode=$1
   local service_note="服务端"
   [[ ${mode} == "client" ]] && service_note="客户端"
     wget --no-check-certificate "${github_prefix}/service/status-${mode}.service" -O "${service}/status-${mode}.service" ||
@@ -95,31 +104,29 @@ Download_Server_Status_Service() {
 }
 
 Installation_dependency() {
-  mode=$1
+  local mode=$1
+  check_sys
   if [[ ${release} == "centos" ]]; then
     yum makecache
-    yum -y install unzip
     if [[ ${mode} == "server" ]]; then
-      yum -y install golang
+      yum -y install golang unzip
     else
-      yum -y install python3 >/dev/null 2>&1 || yum -y install python
+      yum -y install python3
     fi
   elif [[ ${release} == "debian" ]]; then
     apt -y update
-    apt -y install unzip
     if [[ ${mode} == "server" ]]; then
-      apt -y install golang-go
+      apt -y install golang-go unzip
     else
-      apt -y install python3 >/dev/null 2>&1 || apt -y install python
+      apt -y install python3
     fi
   elif [[ ${release} == "archlinux" ]]; then
     if [[ ${mode} == "server" ]]; then
       pacman -Sy go unzip --noconfirm
     else
-      pacman -Sy python python-pip unzip --noconfirm
+      pacman -Sy python --noconfirm
     fi
   fi
-  [[ ${mode} == "client" && ! -e /usr/bin/python ]] && ln -s /usr/bin/python3 /usr/bin/python
 }
 
 Write_server_config() {
@@ -148,12 +155,53 @@ ADMIN_TOKEN=${admin_token_s}
 EOF
 }
 
-Read_config_client() {
-  client_text="$(sed 's/\"//g;s/,//g;s/ //g' "${client_file}/client-linux.py") "
-  client_server="$(echo -e "${client_text}" | grep "SERVER=" | awk -F "=" '{print $2;exit}')"
-  client_port="$(echo -e "${client_text}" | grep "PORT=" | awk -F "=" '{print $2;exit}')"
-  client_user="$(echo -e "${client_text}" | grep "USER=" | awk -F "=" '{print $2;exit}')"
-  client_password="$(echo -e "${client_text}" | grep "PASSWORD=" | awk -F "=" '{print $2;exit}')"
+Client_config() {
+  CLIENT_SERVER="${server_s}" CLIENT_PORT="${server_port_s}" CLIENT_USER="${username_s}" CLIENT_PASSWORD="${password_s}" \
+    python3 - "$1" "${2:-${client_file}/client-linux.py}" "${client_file}/client-linux.py" <<'PY'
+import ast
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+labels = {"SERVER": "IP", "PORT": "端口", "USER": "账号", "PASSWORD": "密码"}
+assignment = re.compile(r"^(SERVER|PORT|USER|PASSWORD)[ \t]*=[ \t]*(.*)$", re.M)
+literal = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[0-9]+)([ \t]*(?:#.*)?)""")
+
+def read_fields(source):
+    fields = {}
+    for match in assignment.finditer(source):
+        key, expr = match.groups()
+        if key in fields:
+            continue  # Later assignments apply environment overrides.
+        token = literal.fullmatch(expr)
+        if not token:
+            sys.exit("无法识别客户端配置项 " + key)
+        fields[key] = (ast.literal_eval(token.group(1)), match.start(2), match.start(2) + token.end(1))
+    if fields.keys() != labels.keys():
+        sys.exit("客户端配置项不完整")
+    return fields
+
+mode, path, installed = sys.argv[1:]
+path = Path(path)
+source = path.read_text(encoding="utf-8")
+fields = read_fields(source)
+if mode == "show":
+    for key, label in labels.items():
+        print("  {} \t: \033[32m{}\033[0m".format(label, fields[key][0]))
+    sys.exit(0)
+if mode == "update":
+    old = read_fields(Path(installed).read_text(encoding="utf-8"))
+    values = {key: old[key][0] for key in labels}
+else:
+    values = {key: os.environ["CLIENT_" + key] for key in labels}
+values["PORT"] = int(values["PORT"])
+for key, (_, start, end) in sorted(fields.items(), key=lambda item: item[1][1], reverse=True):
+    source = source[:start] + json.dumps(values[key], ensure_ascii=False) + source[end:]
+compile(source, str(path), "exec")
+path.write_text(source, encoding="utf-8")
+PY
 }
 
 Read_config_server() {
@@ -354,28 +402,16 @@ Set_ServerStatus_server() {
 }
 
 List_ServerStatus_server() {
-  conf_text=$(${jq_file} '.servers' ${server_conf} | ${jq_file} ".[]|.username" | sed 's/\"//g')
-  conf_text_total=$(echo -e "${conf_text}" | wc -l)
+  conf_text_total=$("${jq_file}" '.servers | length' "${server_conf}") || exit 1
   [[ ${conf_text_total} == "0" ]] && echo -e "${Error} 没有发现 一个节点配置，请检查 !" && exit 1
-  conf_text_total_a=$((conf_text_total - 1))
-  conf_list_all=""
-  for ((integer = 0; integer <= conf_text_total_a; integer++)); do
-    now_text=$(${jq_file} '.servers' ${server_conf} | ${jq_file} ".[${integer}]" | sed 's/\"//g;s/,$//g' | sed '$d;1d')
-    now_text_username=$(echo -e "${now_text}" | grep "username" | awk -F ": " '{print $2}')
-    now_text_password=$(echo -e "${now_text}" | grep "password" | awk -F ": " '{print $2}')
-    now_text_name=$(echo -e "${now_text}" | grep "name" | grep -v "username" | awk -F ": " '{print $2}')
-    now_text_type=$(echo -e "${now_text}" | grep "type" | awk -F ": " '{print $2}')
-    now_text_location=$(echo -e "${now_text}" | grep "location" | awk -F ": " '{print $2}')
-    now_text_monthstart=$(echo -e "${now_text}" | grep "monthstart" | awk -F ": " '{print $2}')
-    if [[ ${now_text_disabled} == "false" ]]; then
-      now_text_disabled_status="${Green_font_prefix}启用${Font_color_suffix}"
-    else
-      now_text_disabled_status="${Red_font_prefix}禁用${Font_color_suffix}"
-    fi
-    conf_list_all=${conf_list_all}"用户名: ${Green_font_prefix}${now_text_username}${Font_color_suffix} 密码: ${Green_font_prefix}${now_text_password}${Font_color_suffix} 节点名: ${Green_font_prefix}${now_text_name}${Font_color_suffix} 虚拟化: ${Green_font_prefix}${now_text_type}${Font_color_suffix} 位置: ${Green_font_prefix}${now_text_location}${Font_color_suffix} 月流量重置日: ${Green_font_prefix}${now_text_monthstart}${Font_color_suffix}\n"
-  done
   echo && echo -e "节点总数 ${Green_font_prefix}${conf_text_total}${Font_color_suffix}"
-  echo -e "${conf_list_all}"
+  "${jq_file}" -r --arg green "$(printf '%b' "${Green_font_prefix}")" --arg reset "$(printf '%b' "${Font_color_suffix}")" '
+    def field: $green + ((. // "") | tostring) + $reset;
+    .servers[] |
+    "用户名: \(.username | field) 密码: \(.password | field) 节点名: \(.name | field) " +
+    "虚拟化: \(.type | field) 位置: \(.location | field) 月流量重置日: \(.monthstart | field)"
+  ' "${server_conf}" || exit 1
+  echo
 }
 
 Add_ServerStatus_server() {
@@ -526,12 +562,7 @@ Modify_ServerStatus_server_all() {
   [[ -z "${manually_username}" ]] && echo -e "已取消..." && exit 1
   Set_username_num=$(cat -n ${server_conf} | grep '"username": "'"${manually_username}"'"' | awk '{print $1}')
   if [[ -n ${Set_username_num} ]]; then
-    Set_username
-    Set_password
-    Set_name
-    Set_type
-    Set_location
-    Set_monthstart
+    Set_config_server
     sed -i "${Set_username_num}"'s/"username": "'"${manually_username}"'"/"username": "'"${username_s}"'"/g' ${server_conf}
     Set_password_num_a=$((Set_username_num + 1))
     Set_password_num_text=$(sed -n "${Set_password_num_a}p" ${server_conf} | sed 's/\"//g;s/,$//g' | awk -F ": " '{print $2}')
@@ -557,16 +588,8 @@ Modify_ServerStatus_server_all() {
 Set_ServerStatus_client() {
   check_installed_client_status
   Set_config_client
-  Read_config_client
-  Modify_config_client
+  Write_client_script set || return 1
   Restart_ServerStatus_client
-}
-
-Modify_config_client() {
-  sed -i '0,/SERVER = "'"${client_server}"'"/s//SERVER = "'"${server_s}"'"/' "${client_file}/client-linux.py"
-  sed -i '0,/PORT = ${client_port}/s//PORT = ${server_port_s}/' "${client_file}/client-linux.py"
-  sed -i '0,/USER = "'"${client_user}"'"/s//USER = "'"${username_s}"'"/' "${client_file}/client-linux.py"
-  sed -i '0,/PASSWORD = "'"${client_password}"'"/s//PASSWORD = "'"${password_s}"'"/' "${client_file}/client-linux.py"
 }
 
 Install_jq() {
@@ -620,18 +643,14 @@ Install_ServerStatus_server() {
 
 Install_ServerStatus_client() {
   [[ -e "${client_file}/client-linux.py" ]] && echo -e "${Error} 检测到 $NAME 客户端已安装 !" && exit 1
-  check_sys
   echo -e "${Info} 开始设置 用户配置..."
   Set_config_client
   echo -e "${Info} 开始安装/配置 依赖..."
   Installation_dependency "client"
   echo -e "${Info} 开始下载/安装..."
-  Download_Server_Status_client
+  Write_client_script install || return 1
   echo -e "${Info} 开始下载/安装 服务脚本..."
   Download_Server_Status_Service "client"
-  echo -e "${Info} 开始写入 配置..."
-  Read_config_client
-  Modify_config_client
   echo -e "${Info} 所有步骤 安装完毕，开始启动..."
   Start_ServerStatus_client
 }
@@ -647,15 +666,8 @@ Update_ServerStatus_server() {
 
 Update_ServerStatus_client() {
   check_installed_client_status
+  Write_client_script update || return 1
   systemctl stop status-client
-  client_text="$(sed 's/\"//g;s/,//g;s/ //g' "${client_file}/client-linux.py")"
-  server_s="$(echo -e "${client_text}" | grep "SERVER=" | awk -F "=" '{print $2;exit}')"
-  server_port_s="$(echo -e "${client_text}" | grep "PORT=" | awk -F "=" '{print $2;exit}')"
-  username_s="$(echo -e "${client_text}" | grep "USER=" | awk -F "=" '{print $2;exit}')"
-  password_s="$(echo -e "${client_text}" | grep "PASSWORD=" | awk -F "=" '{print $2;exit}')"
-  Download_Server_Status_client
-  Read_config_client
-  Modify_config_client
   rm -rf  ${service}/status-client.service
   Download_Server_Status_Service "client"
   Start_ServerStatus_client
@@ -782,30 +794,12 @@ Uninstall_ServerStatus_client() {
 
 View_ServerStatus_client() {
   check_installed_client_status
-  Read_config_client
   clear && echo "————————————————————" && echo
-  echo -e "  $NAME 客户端配置信息：
-
-  IP \t: ${Green_font_prefix}${client_server}${Font_color_suffix}
-  端口 \t: ${Green_font_prefix}${client_port}${Font_color_suffix}
-  账号 \t: ${Green_font_prefix}${client_user}${Font_color_suffix}
-  密码 \t: ${Green_font_prefix}${client_password}${Font_color_suffix}
-
-————————————————————"
-}
-
-View_client_Log() {
-    journalctl -u status-client.service --no-pager -f
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
-}
-
-View_server_Log() {
-    journalctl -u status-server.service --no-pager -f
-    if [[ $# == 0 ]]; then
-        before_show_menu
-    fi
+  echo "  $NAME 客户端配置信息："
+  echo
+  Client_config show || return 1
+  echo
+  echo "————————————————————"
 }
 
 Update_Shell() {
@@ -881,7 +875,7 @@ menu_client() {
     View_ServerStatus_client
     ;;
   9)
-    View_client_Log
+    journalctl -u status-client.service --no-pager -f
     ;;
   10)
     menu_server
@@ -949,7 +943,7 @@ menu_server() {
     List_ServerStatus_server
     ;;
   9)
-    View_server_Log
+    journalctl -u status-server.service --no-pager -f
     ;;
   10)
     menu_client
@@ -960,7 +954,6 @@ menu_server() {
   esac
 }
 
-check_sys
 action=$1
 if [[ -n $action ]]; then
   if [[ $action == "s" ]]; then

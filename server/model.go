@@ -193,15 +193,14 @@ func normalizeConfig(input ConfigDocument) (ConfigDocument, RuntimeConfig, *APIE
 
 	for _, key := range []string{"servers", "monitors", "sslcerts", "watchdog"} {
 		spec := collectionSpecs[key]
-		raw, exists := doc[key]
-		if !exists || raw == nil {
+		raw := doc[key]
+		if raw == nil {
 			raw = []any{}
 		}
 		items, ok := raw.([]any)
 		if !ok {
 			return nil, RuntimeConfig{}, &APIError{Status: 400, Message: key + " must be an array"}
 		}
-		normalized := make([]any, 0, len(items))
 		seen := make(map[string]struct{})
 		for index, rawItem := range items {
 			item, ok := rawItem.(map[string]any)
@@ -210,11 +209,7 @@ func normalizeConfig(input ConfigDocument) (ConfigDocument, RuntimeConfig, *APIE
 			}
 			missing := make([]string, 0)
 			for _, field := range spec.required {
-				value, ok := item[field]
-				text := ""
-				if ok && value != nil {
-					text = strings.TrimSpace(fmt.Sprint(value))
-				}
+				text := strings.TrimSpace(anyString(item[field]))
 				if text == "" {
 					missing = append(missing, field)
 				} else {
@@ -258,16 +253,10 @@ func normalizeConfig(input ConfigDocument) (ConfigDocument, RuntimeConfig, *APIE
 				seen[username] = struct{}{}
 			}
 			if key == "sslcerts" || key == "watchdog" {
-				value := item["callback"]
-				if value == nil {
-					item["callback"] = ""
-				} else {
-					item["callback"] = strings.TrimSpace(fmt.Sprint(value))
-				}
+				item["callback"] = strings.TrimSpace(anyString(item["callback"]))
 			}
-			normalized = append(normalized, item)
 		}
-		doc[key] = normalized
+		doc[key] = items
 	}
 
 	runtime, apiErr := buildRuntimeConfig(doc)
@@ -430,23 +419,7 @@ func normalizeInteger(raw any, field string, index, fallback int) (int, *APIErro
 	var err error
 	switch v := raw.(type) {
 	case json.Number:
-		value, err = strconv.ParseInt(v.String(), 10, 64)
-	case float64:
-		if math.Trunc(v) != v {
-			err = fmt.Errorf("not an integer")
-		} else {
-			value = int64(v)
-		}
-	case float32:
-		if math.Trunc(float64(v)) != float64(v) {
-			err = fmt.Errorf("not an integer")
-		} else {
-			value = int64(v)
-		}
-	case int:
-		value = int64(v)
-	case int64:
-		value = v
+		value, err = v.Int64()
 	case string:
 		value, err = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
 	default:

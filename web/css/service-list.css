@@ -32,7 +32,7 @@
 .sml-unit { font-size:10px; font-weight:400; color:var(--text-dim); }
 .sml-table .sml-no-value { color:var(--text-dim); font-size:12px; }
 .sml-measure { display:inline-block; border-radius:4px; padding:2px 5px; margin-inline-end:-5px; }
-.sml-hit .sml-measure { color:var(--text); background:color-mix(in srgb,var(--lat-color) 10%,var(--bg-alt)); }
+.sml-hit .sml-measure { color:var(--text); background:var(--lat-wash); }
 .sml-table .sml-empty { height:58px; text-align:center; color:var(--text-dim); }
 @media (max-width:700px) {
   .sml-scroll { scroll-padding-inline-start:92px; }
