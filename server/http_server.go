@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -40,6 +41,10 @@ func (a *App) HTTPServer() *http.Server {
 
 func (a *App) router() *gin.Engine {
 	router := gin.New()
+	// Keep encoded slashes in a single parameter so legacy logins can be
+	// renamed or removed. QueryUnescape would turn literal '+' into spaces.
+	router.UseEscapedPath = true
+	router.UnescapePathValues = false
 	router.Use(gin.Recovery(), a.securityHeaders(), a.corsMiddleware())
 	if a.opts.Verbose {
 		router.Use(gin.Logger())
@@ -56,6 +61,12 @@ func (a *App) router() *gin.Engine {
 	})
 
 	api := router.Group("/api", a.authMiddleware())
+	api.Use(func(c *gin.Context) {
+		for i, param := range c.Params {
+			// Gin matched URL.EscapedPath, so percent escapes are valid here.
+			c.Params[i].Value, _ = url.PathUnescape(param.Value)
+		}
+	})
 	api.GET("/config", func(c *gin.Context) {
 		state := a.versionedConfig()
 		c.JSON(http.StatusOK, gin.H{"ok": true, "config": state.document, "revision": state.revision})

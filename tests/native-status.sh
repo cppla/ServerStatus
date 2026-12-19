@@ -77,6 +77,52 @@ cp "$server_conf" "$root/edited-config"
 if configure_server <<< $'10\n8080'; then unexpected 'accepted an Agent port already in use by HTTP'; fi
 cmp "$root/original-env" "$server_env"
 
+# A different process can hold the requested port even with the service down.
+python3 - "$repo" "$server_conf" "$server_env" <<'PY'
+import socket
+import subprocess
+import sys
+from contextlib import ExitStack
+
+with ExitStack() as sockets:
+    port = 0
+    while port in (0, 8080, 35601):
+        listener = sockets.enter_context(socket.socket())
+        listener.bind(('127.0.0.1', 0))
+        port = listener.getsockname()[1]
+    listener.listen()
+    command = 'source "$1/status.sh"; server_conf=$2; server_env=$3; configure_server'
+    result = subprocess.run(['bash', '-c', command, 'bash', *sys.argv[1:]],
+                            input=f'10\n{port}\n', text=True, capture_output=True)
+    assert result.returncode != 0 and 'Agent 端口不可用' in result.stderr, result
+PY
+cmp "$root/original-env" "$server_env"
+
+for login in 'bad/name' 'bad:name'; do
+  if configure_server <<< "$(printf '%s\n' 1 "$login" fixture two KVM CN 1)"; then
+    unexpected 'accepted an invalid login'
+  fi
+done
+cmp "$root/edited-config" "$server_conf"
+configure_server <<< $'1\ns2\nfixture\ntwo\nKVM\nCN\n1'
+cp "$server_conf" "$root/first-s2"
+configure_server <<< $'5\ns2\nrenamed'
+cp "$server_conf" "$root/renamed-s2"
+configure_server <<< $'2\ns2\ny'
+configure_server <<< $'1\ns2\nfixture\ntwo\nKVM\nCN\n1'
+python3 - "$root/first-s2" "$root/renamed-s2" "$server_conf" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+first, renamed, new = [json.loads(Path(p).read_text())['servers'] for p in sys.argv[1:]]
+assert first[0] == renamed[0] == new[0] and 'traffic_instance' not in first[0]
+assert first[1]['traffic_instance'] == renamed[1]['traffic_instance']
+assert new[1]['traffic_instance'] and first[1]['traffic_instance'] != new[1]['traffic_instance']
+PY
+cmp "$root/original-stats" "$web_dir/json/stats.json"
+cp "$root/edited-config" "$server_conf"
+
 touch "$root/active"
 : > "$root/systemctl.log"
 if update_component server; then unexpected 'failed download returned success'; fi

@@ -21,6 +21,12 @@ func readConfig(path string) (ConfigDocument, RuntimeConfig, error) {
 	if err != nil {
 		return nil, RuntimeConfig{}, fmt.Errorf("parse %s: %w", path, err)
 	}
+	// A reload or restart also replaces the ledger on disk. Distinguish an
+	// intentional empty list from a wrapped response or a misspelled key.
+	// Legacy files may omit the other collections.
+	if doc["servers"] == nil {
+		return nil, RuntimeConfig{}, &APIError{Status: 400, Message: "config must contain a servers array", Details: map[string]any{"field": "servers"}}
+	}
 	normalized, runtime, apiErr := normalizeConfig(doc)
 	if apiErr != nil {
 		return nil, RuntimeConfig{}, apiErr
@@ -67,6 +73,23 @@ func writeStatsFile(path string, value any) error {
 		return err
 	}
 	return atomicWrite(path, data, 0o644, false)
+}
+
+var errStatsLocked = errors.New("stats file already locked by another server")
+
+// Snapshots and journals are replaced with rename. Keep the lock on a stable
+// sibling inode, including across restarts. Removing it on exit would let
+// two contenders lock different inodes for the same ledger.
+func lockStats(path string) (*os.File, error) {
+	file, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := tryStatsLock(file.Fd()); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 var errDirectorySyncAfterRename = errors.New("file replaced but directory sync failed")

@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -70,8 +71,10 @@ type App struct {
 	certMu sync.RWMutex
 	certs  map[string]*CertState
 
-	persistMu sync.Mutex
-	logger    *log.Logger
+	persistMu     sync.Mutex
+	persistFailed atomic.Bool
+	journal       trafficJournal
+	logger        *log.Logger
 }
 
 const statsFlushInterval = time.Minute
@@ -90,7 +93,10 @@ func NewApp(opts Options) (*App, error) {
 		logger:    log.New(os.Stdout, "serverstatus ", log.LstdFlags|log.Lmicroseconds),
 	}
 	app.applyValidatedConfig(doc, runtime, false)
-	app.restorePersistentState()
+	if err := app.restorePersistentState(); err != nil {
+		cancel()
+		return nil, err
+	}
 	return app, nil
 }
 
@@ -102,7 +108,9 @@ func (a *App) StartBackground() {
 func (a *App) Close() {
 	a.cancel()
 	a.disconnectAll()
-	_ = a.PersistStats()
+	if err := a.PersistStats(); err != nil {
+		a.logger.Printf("write stats at shutdown: %v", err)
+	}
 }
 
 // Capture the document and its revision under the same lock. Identical config
@@ -162,18 +170,71 @@ func (a *App) mutateConfig(revision string, mutate func(ConfigDocument) *APIErro
 }
 
 func (a *App) saveConfigLocked(doc ConfigDocument) (configSnapshot, *APIError) {
-	normalized, runtime, apiErr := normalizeConfig(doc)
+	normalized, runtime, apiErr := normalizeConfigWithServers(doc, a.runtime.Servers)
 	if apiErr != nil {
 		return configSnapshot{}, apiErr
 	}
 	if apiErr := validateMonitorEdits(a.document, normalized); apiErr != nil {
 		return configSnapshot{}, apiErr
 	}
+	// File loading accepts old configurations with omitted collections. A
+	// replacement must be complete: omitted or null must never mean "delete".
+	for _, key := range []string{"servers", "monitors", "sslcerts", "watchdog"} {
+		if doc[key] == nil {
+			return configSnapshot{}, &APIError{Status: 400, Message: key + " must be an array in a full configuration", Details: map[string]any{"field": key}}
+		}
+	}
+	if apiErr := a.prepareServerEdits(normalized, runtime, true); apiErr != nil {
+		return configSnapshot{}, apiErr
+	}
 	if err := writeConfig(a.opts.ConfigPath, normalized); err != nil {
 		return configSnapshot{}, &APIError{Status: 500, Message: "config could not be written", Details: map[string]any{"error": err.Error()}}
 	}
-	a.applyValidatedConfig(normalized, runtime, true)
+	if err := a.applyValidatedConfig(normalized, runtime, true); err != nil {
+		return configSnapshot{}, err
+	}
 	return a.versionedConfig(), nil
+}
+
+// mutationMu serializes edits. Never accept an old instance copied into a new
+// node by an API client. The offline menu stamps additions in the config file
+// itself, so the change survives even when the server cannot write stats.
+func (a *App) prepareServerEdits(doc ConfigDocument, runtime RuntimeConfig, api bool) *APIError {
+	previous := make(map[string]string, len(a.runtime.Servers))
+	for _, old := range a.runtime.Servers {
+		previous[old.Username] = old.TrafficInstance
+	}
+	changed := len(runtime.Servers) != len(previous)
+	for i := range runtime.Servers {
+		server := &runtime.Servers[i]
+		instance, existed := previous[server.Username]
+		if !existed && strings.ContainsAny(server.Username, ":/") {
+			return &APIError{Status: 400, Message: "节点登录用户名不能包含冒号或斜杠", Details: map[string]any{"field": "username", "index": i}}
+		}
+		if !existed || (!api && instance != server.TrafficInstance) {
+			changed = true
+		}
+		if api {
+			if !existed {
+				instance = rand.Text()
+			}
+			server.TrafficInstance = instance
+			item := doc["servers"].([]any)[i].(map[string]any)
+			if instance == "" {
+				delete(item, "traffic_instance")
+			} else {
+				item["traffic_instance"] = instance
+			}
+		}
+	}
+	// Checkpoint before changing membership. Instance matching also prevents
+	// reusing an earlier ledger if a subsequent write fails.
+	if changed {
+		if err := a.persistStats(false); err != nil {
+			return &APIError{Status: 500, Message: "无法保存现有流量账本，已取消节点变更", Details: map[string]any{"error": err.Error()}}
+		}
+	}
+	return nil
 }
 
 func (a *App) ReloadConfig() *APIError {
@@ -189,11 +250,13 @@ func (a *App) ReloadConfig() *APIError {
 	if apiErr := validateMonitorEdits(a.document, doc); apiErr != nil {
 		return apiErr
 	}
-	a.applyValidatedConfig(doc, runtime, true)
-	return nil
+	if apiErr := a.prepareServerEdits(doc, runtime, false); apiErr != nil {
+		return apiErr
+	}
+	return a.applyValidatedConfig(doc, runtime, true)
 }
 
-func (a *App) applyValidatedConfig(doc ConfigDocument, runtime RuntimeConfig, disconnect bool) {
+func (a *App) applyValidatedConfig(doc ConfigDocument, runtime RuntimeConfig, disconnect bool) *APIError {
 	a.configMu.Lock()
 	a.nodeMu.Lock()
 	oldNodes := a.nodes
@@ -202,6 +265,9 @@ func (a *App) applyValidatedConfig(doc ConfigDocument, runtime RuntimeConfig, di
 	for _, server := range runtime.Servers {
 		node := &NodeState{Config: server, AlarmLast: make(map[string]time.Time)}
 		old := oldNodes[server.Username]
+		if old != nil && server.TrafficInstance != "" && old.Config.TrafficInstance != server.TrafficInstance {
+			old = nil
+		}
 		if old != nil {
 			node.PublicID = old.PublicID
 			node.TrafficIn = old.TrafficIn
@@ -213,6 +279,11 @@ func (a *App) applyValidatedConfig(doc ConfigDocument, runtime RuntimeConfig, di
 					a.scheduleOfflineCheck(node)
 				}
 			}
+		} else if server.TrafficInstance != "" {
+			// Bind new logins to the public_id already persisted by v2.0.2.
+			// A rollback can rewrite stats without losing the instance check.
+			sum := sha256.Sum256([]byte("serverstatus:instance:v1\x00" + server.Username + "\x00" + server.TrafficInstance))
+			node.PublicID = fmt.Sprintf("%x", sum[:16])
 		} else {
 			node.PublicID = rand.Text()
 		}
@@ -237,15 +308,14 @@ func (a *App) applyValidatedConfig(doc ConfigDocument, runtime RuntimeConfig, di
 
 	a.reconcileCerts(runtime.SSLCerts)
 	if disconnect {
-		for _, conn := range connections {
-			_, _ = conn.Write([]byte("Server reloading...\n"))
-			_ = conn.Close()
-		}
+		closeAgentConnections(connections, "Server reloading...\n")
 		a.reloadPending.Store(true)
 		if err := a.PersistStats(); err != nil {
 			a.logger.Printf("write stats after config change: %v", err)
+			return &APIError{Status: 500, Message: "配置已生效，但流量账本未能保存，请检查存储并刷新配置", Details: map[string]any{"error": err.Error()}}
 		}
 	}
+	return nil
 }
 
 func sameServerIdentity(left, right ServerConfig) bool {
@@ -269,8 +339,16 @@ func (a *App) disconnectAll() {
 		node.Online6 = false
 	}
 	a.nodeMu.Unlock()
+	closeAgentConnections(connections, "Server shutting down...\n")
+}
+
+func closeAgentConnections(connections []net.Conn, message string) {
+	// A client that stopped reading must not hold up the final ledger flush
+	// for a full report timeout. Use one deadline for the entire group.
+	deadline := time.Now().Add(time.Second)
 	for _, conn := range connections {
-		_, _ = conn.Write([]byte("Server shutting down...\n"))
+		_ = conn.SetWriteDeadline(deadline)
+		_, _ = io.WriteString(conn, message)
 		_ = conn.Close()
 	}
 }
@@ -341,7 +419,7 @@ func (a *App) snapshotStatsLocked(runtime RuntimeConfig, persist bool) map[strin
 			"last_network_in": node.TrafficIn.Last - monthIn, "last_network_out": node.TrafficOut.Last - monthOut,
 			"traffic_period_in": node.TrafficIn.Period, "traffic_period_out": node.TrafficOut.Period,
 		}
-		if node.TrafficIn.Unavailable || node.TrafficOut.Unavailable ||
+		if (!persist && a.persistFailed.Load()) || node.TrafficIn.Unavailable || node.TrafficOut.Unavailable ||
 			(node.TrafficIn.NeedsReview && period <= node.TrafficIn.Period) ||
 			(node.TrafficOut.NeedsReview && period <= node.TrafficOut.Period) {
 			base["traffic_needs_review"] = true
@@ -398,9 +476,18 @@ func (a *App) snapshotStatsLocked(runtime RuntimeConfig, persist bool) map[strin
 }
 
 func (a *App) PersistStats() error {
+	return a.persistStats(true)
+}
+
+func (a *App) persistStats(markFailure bool) error {
 	a.persistMu.Lock()
 	defer a.persistMu.Unlock()
-	return writeStatsFile(a.opts.StatsPath, a.snapshotStats(true))
+	err := a.writeSnapshotLocked(a.snapshotStats(true))
+	// A rejected preflight has not committed an edit or accepted new data.
+	if err == nil || markFailure {
+		a.persistFailed.Store(err != nil)
+	}
+	return err
 }
 
 func trafficPeriodStart(at time.Time, monthStart int) string {
@@ -425,12 +512,16 @@ type trafficCounter struct {
 	LegacySource string `json:"legacy_source,omitempty"`
 }
 
-func (b *trafficCounter) update(current, uptime int64, period string, now time.Time, interfaces *interfaceReading) {
+// Return true when a future cumulative reading alone may not reconstruct the
+// interval from the previous disk snapshot.
+func (b *trafficCounter) update(current, uptime int64, period string, now time.Time, interfaces *interfaceReading) bool {
 	if current < 0 {
-		return
+		return false
 	}
 	hasPrevious := b.Period != "" || b.Last > 0 || b.Used > 0
 	rollover := b.Period != "" && period > b.Period
+	checkpoint := !hasPrevious || rollover || (interfaces == nil) != (b.Interfaces == nil) ||
+		(interfaces != nil && b.Interfaces != nil && b.Interfaces.Raw != interfaces.Raw)
 	if rollover {
 		// Only the interval ending with this report belongs on the new bill.
 		// Earlier migrations saved both an opening offset and an actual reading
@@ -442,14 +533,20 @@ func (b *trafficCounter) update(current, uptime int64, period string, now time.T
 	}
 	if hasPrevious {
 		delta, review := b.interval(current, uptime, now, interfaces)
+		checkpoint = checkpoint || review || (b.Used == 0 && delta > 0)
 		b.Used += min(delta, math.MaxInt64-b.Used)
 		b.NeedsReview = b.NeedsReview || review
+	}
+	if interfaces != nil {
+		interfaces.checkpoint = nil
+		interfaces.excluded = nil
 	}
 	b.Period = max(b.Period, period)
 	b.Last, b.Uptime, b.ObservedAt = current, uptime, now
 	b.Interfaces = interfaces
 	b.Unavailable = false
 	b.LegacySource = ""
+	return checkpoint
 }
 
 func (b trafficCounter) rebooted(current, uptime int64, now time.Time) bool {
@@ -536,10 +633,11 @@ func formatUptime(seconds int64) string {
 }
 
 type previousStats struct {
-	Servers       []map[string]any          `json:"servers"`
-	Updated       any                       `json:"updated"`
-	NodeState     map[string]persistedNode  `json:"node_state"`
-	SSLAlarmState map[string]certAlarmTimes `json:"ssl_alarm_state"`
+	TrafficRevision string                    `json:"traffic_revision"`
+	Servers         []map[string]any          `json:"servers"`
+	Updated         any                       `json:"updated"`
+	NodeState       map[string]persistedNode  `json:"node_state"`
+	SSLAlarmState   map[string]certAlarmTimes `json:"ssl_alarm_state"`
 }
 
 func readPreviousStats(path string) (*previousStats, error) {
@@ -553,26 +651,74 @@ func readPreviousStats(path string) (*previousStats, error) {
 	if err := decoder.Decode(&previous); err != nil {
 		return nil, err
 	}
-	if decoder.Decode(new(any)) != io.EOF || (previous.Servers == nil && previous.NodeState == nil) {
+	if decoder.Decode(new(any)) != io.EOF || (previous.Servers == nil && previous.NodeState == nil) ||
+		(previous.NodeState != nil && len(previous.NodeState) < len(previous.Servers)) ||
+		(previous.TrafficRevision != "" && previous.NodeState == nil) {
 		return nil, errors.New("invalid stats snapshot")
+	}
+	ids := make(map[string]string, len(previous.NodeState))
+	for key, node := range previous.NodeState {
+		if node.PublicID != "" {
+			if _, duplicate := ids[node.PublicID]; duplicate {
+				return nil, errors.New("duplicate traffic identity in stats snapshot")
+			}
+			ids[node.PublicID] = key
+		}
+		if node.In.Used < 0 || node.Out.Used < 0 || node.In.Last < 0 || node.Out.Last < 0 {
+			return nil, errors.New("negative traffic counter in stats snapshot")
+		}
+	}
+	for _, row := range previous.Servers {
+		id := anyString(row["node_id"])
+		if previous.NodeState == nil || id == "" {
+			continue
+		}
+		key, found := ids[id]
+		node := previous.NodeState[key]
+		rx, _ := snapshotInt64(row["month_network_in"])
+		tx, _ := snapshotInt64(row["month_network_out"])
+		if !found || rx > node.In.Used || tx > node.Out.Used {
+			return nil, errors.New("traffic ledger disagrees with saved totals")
+		}
 	}
 	return &previous, nil
 }
 
-func (a *App) restorePersistentState() {
+func (a *App) restorePersistentState() error {
 	var previous *previousStats
+	var invalid error
+	var backup bool
 	for _, path := range []string{a.opts.StatsPath, a.opts.StatsPath + "~"} {
 		var err error
 		previous, err = readPreviousStats(path)
 		if err == nil {
+			backup = path != a.opts.StatsPath
 			break
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			a.logger.Printf("read previous stats %q: %v", path, err)
+		if errors.Is(err, os.ErrNotExist) {
+			if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
 		}
+		// An inaccessible primary may be newer than the backup. Starting
+		// from an empty or stale ledger would overwrite it at the next flush.
+		var fileErr *os.PathError
+		if errors.As(err, &fileErr) {
+			return fmt.Errorf("cannot read traffic ledger: %w", err)
+		}
+		invalid = errors.Join(invalid, fmt.Errorf("invalid traffic ledger %q: %w", path, err))
+	}
+	if previous == nil && invalid != nil {
+		return invalid
+	}
+	if err := a.restoreTrafficJournal(previous, backup); err != nil {
+		return fmt.Errorf("restore traffic journal: %w", err)
 	}
 	if previous == nil {
-		return
+		return nil // Neither file exists on a normal first start.
+	}
+	if invalid != nil {
+		a.logger.Printf("%v; recovering from %q", invalid, a.opts.StatsPath+"~")
 	}
 	a.restoreSSLAlarms(previous.SSLAlarmState)
 	a.nodeMu.Lock()
@@ -580,6 +726,9 @@ func (a *App) restorePersistentState() {
 	if previous.NodeState != nil {
 		for username, node := range a.nodes {
 			if saved, ok := previous.NodeState[trafficNodeID(username)]; ok {
+				if node.Config.TrafficInstance != "" && node.PublicID != saved.PublicID {
+					continue
+				}
 				if saved.PublicID != "" {
 					node.PublicID = saved.PublicID
 				}
@@ -591,7 +740,7 @@ func (a *App) restorePersistentState() {
 				}
 			}
 		}
-		return
+		return nil
 	}
 	// Old files identified nodes by display labels. Only a one-to-one match is reliable.
 	candidates := make(map[[4]string][]*NodeState)
@@ -610,6 +759,9 @@ func (a *App) restorePersistentState() {
 			continue
 		}
 		node, saved := matches[0], rows[key][0]
+		if node.Config.TrafficInstance != "" {
+			continue // A newly provisioned node cannot own a legacy row.
+		}
 		legacyPeriod := ""
 		if updated, ok := snapshotInt64(previous.Updated); ok && updated > 0 {
 			legacyPeriod = trafficPeriodStart(time.Unix(updated, 0), node.Config.MonthStart)
@@ -618,6 +770,7 @@ func (a *App) restorePersistentState() {
 		node.TrafficOut = legacyTrafficCounter(saved, "out", legacyPeriod)
 		node.Stats.OS, node.Stats.CPUModel = anyString(saved["os"]), anyString(saved["cpu_model"])
 	}
+	return nil
 }
 
 func anyString(value any) string {
@@ -665,17 +818,20 @@ func (a *App) resetTraffic(username, expectedRevision string) (map[string]any, *
 	previousIn, previousOut := node.TrafficIn.Last-monthIn, node.TrafficOut.Last-monthOut
 	oldIn, oldOut := node.TrafficIn, node.TrafficOut
 	networkIn, networkOut := node.Stats.NetworkIn, node.Stats.NetworkOut
-	if networkIn >= 0 {
+	resetIn, resetOut := networkIn >= 0, networkOut >= 0
+	if resetIn {
 		node.TrafficIn.Used, node.TrafficIn.NeedsReview = 0, false
+		node.TrafficIn.clearMissing()
 	}
-	if networkOut >= 0 {
+	if resetOut {
 		node.TrafficOut.Used, node.TrafficOut.NeedsReview = 0, false
+		node.TrafficOut.clearMissing()
 	}
 	baselineIn := node.TrafficIn.Last - node.TrafficIn.usage(period)
 	baselineOut := node.TrafficOut.Last - node.TrafficOut.usage(period)
 	networkIn, networkOut = node.TrafficIn.Last, node.TrafficOut.Last
 	server := node.Config
-	if err := writeStatsFile(a.opts.StatsPath, a.snapshotStatsLocked(a.runtime, true)); err != nil {
+	if err := a.writeSnapshotLocked(a.snapshotStatsLocked(a.runtime, true)); err != nil {
 		// A failed directory sync occurs after rename has replaced the file.
 		// Keep memory consistent with the visible file even in that case.
 		if !errors.Is(err, errDirectorySyncAfterRename) {
@@ -684,9 +840,12 @@ func (a *App) resetTraffic(username, expectedRevision string) (map[string]any, *
 		a.logger.Printf("write stats after traffic reset for %q: %v", username, err)
 		return nil, &APIError{Status: 500, Message: "traffic reset could not be persisted", Details: map[string]any{"error": err.Error()}}
 	}
+	a.persistFailed.Store(false)
 	return map[string]any{
 		"server": server,
 		"stats": map[string]any{
+			"reset_in": resetIn, "reset_out": resetOut,
+			"month_in_after": node.TrafficIn.usage(period), "month_out_after": node.TrafficOut.usage(period),
 			"network_in": networkIn, "network_out": networkOut,
 			"previous_last_network_in": previousIn, "previous_last_network_out": previousOut,
 			"last_network_in": baselineIn, "last_network_out": baselineOut,

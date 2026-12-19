@@ -34,7 +34,7 @@ func openAPISpec() map[string]any {
 			})),
 		},
 		"/api/servers/{username}/reset-traffic": map[string]any{
-			"post": withParameters(protectedOperation("resetServerTraffic", "重置节点本月流量基线", nil, objectResponse("流量重置结果")), pathParameter("username", "节点用户名"), configRevisionHeader),
+			"post": withParameters(protectedOperation("resetServerTraffic", "仅重置已上报方向的本月流量基线", nil, objectResponse("stats.reset_in 和 reset_out 标明重置方向，month_in_after 和 month_out_after 为剩余字节数")), pathParameter("username", "节点用户名"), configRevisionHeader),
 		},
 	}
 
@@ -90,8 +90,9 @@ func openAPISchemas() map[string]any {
 	server := map[string]any{
 		"type": "object", "required": collectionSpecs["servers"].required,
 		"properties": map[string]any{
-			"username": stringProperty("唯一客户端用户名"), "name": stringProperty("节点显示名称"),
-			"type": stringProperty("虚拟化或节点类型"), "host": stringProperty("主机标识"),
+			"username": stringProperty("唯一客户端用户名，新增或改名不能包含冒号或斜杠"), "name": stringProperty("节点显示名称"),
+			"traffic_instance": map[string]any{"type": "string", "readOnly": true, "description": "服务端生成的流量账本实例标识，旧节点可以没有此字段"},
+			"type":             stringProperty("虚拟化或节点类型"), "host": stringProperty("主机标识"),
 			"location": stringProperty("位置"), "password": stringProperty("客户端密码"),
 			"monthstart": integerProperty("月流量重置日", 1, 28), "disabled": map[string]any{"type": "boolean", "default": false},
 		},

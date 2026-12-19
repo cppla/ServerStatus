@@ -8,6 +8,8 @@ server/serverstatus
 server/*_test.go
 web/json/stats.json
 web/json/stats.json~
+web/json/stats.json.traffic
+web/json/stats.json.lock
 *.bak-*
 __pycache__
 *.pyc

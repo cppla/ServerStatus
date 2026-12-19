@@ -58,6 +58,32 @@ func main() {
 	if err := os.MkdirAll(filepath.Dir(opts.StatsPath), 0o755); err != nil {
 		fatalf("create stats directory: %v", err)
 	}
+	// A supervisor can stop us immediately after the first successful probe.
+	// Register before either listener can report readiness.
+	reloadSignals := make(chan os.Signal, 1)
+	stopSignals := make(chan os.Signal, 1)
+	signal.Notify(reloadSignals, syscall.SIGHUP)
+	signal.Notify(stopSignals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
+	defer signal.Stop(reloadSignals)
+	defer signal.Stop(stopSignals)
+
+	// Failed starts must not run App.Close: its final snapshot would replace
+	// the active writer's journal revision. Reserve both ports before loading
+	// the ledger and hold its lock across restore, serving and the final flush.
+	httpListener, err := net.Listen("tcp", opts.HTTPAddr)
+	if err != nil {
+		fatalf("HTTP server: %v", err)
+	}
+	agentListener, err := net.Listen("tcp", opts.AgentAddr)
+	if err != nil {
+		fatalf("agent server: %v", err)
+	}
+	statsLock, err := lockStats(opts.StatsPath)
+	if err != nil {
+		fatalf("lock stats %s: %v", opts.StatsPath, err)
+	}
+	defer statsLock.Close()
+
 	app, err := NewApp(opts)
 	if err != nil {
 		fatalf("start: %v", err)
@@ -68,40 +94,33 @@ func main() {
 	agentServer := NewAgentServer(app)
 	errorsChannel := make(chan error, 2)
 	go func() {
-		app.logger.Printf("HTTP listening on %s", opts.HTTPAddr)
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		app.logger.Printf("HTTP listening on %s", httpListener.Addr())
+		if err := httpServer.Serve(httpListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errorsChannel <- fmt.Errorf("HTTP server: %w", err)
 		}
 	}()
 	go func() {
-		if err := agentServer.ListenAndServe(); err != nil {
+		if err := agentServer.Serve(agentListener); err != nil {
 			errorsChannel <- fmt.Errorf("agent server: %w", err)
 		}
 	}()
 
-	reloadSignals := make(chan os.Signal, 1)
-	stopSignals := make(chan os.Signal, 1)
-	signal.Notify(reloadSignals, syscall.SIGHUP)
-	signal.Notify(stopSignals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
-	defer signal.Stop(reloadSignals)
-	defer signal.Stop(stopSignals)
-
-	go func() {
-		for range reloadSignals {
+	var fatalErr error
+	for {
+		select {
+		case <-reloadSignals:
 			if apiErr := app.ReloadConfig(); apiErr != nil {
 				app.logger.Printf("reload config: %s", apiErr.Message)
 				continue
 			}
 			app.logger.Printf("configuration reloaded; generation=%d", app.generation.Load())
+			continue
+		case signalValue := <-stopSignals:
+			app.logger.Printf("received %s; shutting down", signalValue)
+		case fatalErr = <-errorsChannel:
+			app.logger.Printf("fatal: %v", fatalErr)
 		}
-	}()
-
-	var fatalErr error
-	select {
-	case signalValue := <-stopSignals:
-		app.logger.Printf("received %s; shutting down", signalValue)
-	case fatalErr = <-errorsChannel:
-		app.logger.Printf("fatal: %v", fatalErr)
+		break
 	}
 	app.cancel()
 	shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)

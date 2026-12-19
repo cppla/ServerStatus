@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import runpy
 import sys
@@ -25,7 +26,57 @@ def load_client(filename):
 
 
 class ClientMetricTests(unittest.TestCase):
-    def test_psutil_counter_reads_are_serialized_and_keep_nowrap_enabled(self):
+    def test_traffic_checkpoint_requires_same_boot_scope_and_valid_readings(self):
+        for filename in ("client-linux.py", "client-psutil.py"):
+            client = load_client(filename)
+            start = client['initial_traffic_checkpoint']
+            current = dict(boot_id="boot", explicit=False, uptime=120, counters={"i2": (90, 180)})
+            valid = dict(current, uptime=110, counters={"i2": [50, 80]})
+            with self.subTest(filename=filename), mock.patch.dict(start.__globals__, capture_traffic_checkpoint=lambda:current):
+                with mock.patch.dict(os.environ, TRAFFIC_CHECKPOINT=json.dumps(valid)):
+                    self.assertEqual(start(), valid)
+                for bad in [None, [], dict(valid, explicit=True), dict(valid, boot_id="other"),
+                            dict(valid, uptime=121), dict(valid, uptime=True), dict(valid, extra=1),
+                            dict(valid, counters={"i2": [-1, 2]}), dict(valid, counters={"i2": [50, 190]}),
+                            dict(valid, counters={"i3": [0, 0]}), dict(valid, counters={"i2": [0, None]})]:
+                    with mock.patch.dict(os.environ, TRAFFIC_CHECKPOINT=json.dumps(bad)), mock.patch("builtins.print"):
+                        self.assertEqual(start(), current)
+                with mock.patch.dict(os.environ, TRAFFIC_CHECKPOINT="broken"), mock.patch("builtins.print"):
+                    self.assertEqual(start(), current)
+            with mock.patch.dict(start.__globals__, capture_traffic_checkpoint=mock.Mock(side_effect=OSError())):
+                self.assertIsNone(start())
+
+    def test_stable_linux_indexes_and_explicit_exclusions(self):
+        def sample(bridges, excluded):
+            excluded.add("tun0")
+            return {"wan": (17, 23)}
+
+        for filename in ("client-linux.py", "client-psutil.py"):
+            client = load_client(filename)
+            report = client["add_network_traffic"]
+            indexes = [(12, "wan"), (14, "tun0")]
+            with self.subTest(filename=filename), mock.patch.object(sys, "platform", "linux"), \
+                    mock.patch("socket.if_nameindex", return_value=indexes), \
+                    mock.patch("socket.if_nametoindex", side_effect=OSError()), \
+                    mock.patch.dict(report.__globals__, network_counters=sample, TRAFFIC_BOOT_ID="A",
+                                    get_uptime=lambda:120, TRAFFIC_INTERFACES=set()):
+                first, second, history = {}, {}, set()
+                report(first, history)
+                report(second, history)
+                self.assertTrue(first["traffic_raw"])
+                self.assertEqual(first["traffic_counters"], {"i12": (17, 23)})
+                self.assertEqual(first["traffic_excluded"], ["i14"])
+                self.assertNotIn("traffic_excluded", second)
+                self.assertEqual(client["capture_traffic_checkpoint"](),
+                                 {"boot_id":"A", "uptime":120, "explicit":False, "counters":{"i12":(17,23)}})
+                with mock.patch("socket.if_nameindex", side_effect=[indexes, [(13, "wan")]]):
+                    changed = {}
+                    report(changed, history)
+                    self.assertTrue(changed["traffic_unavailable"])
+                    self.assertNotIn("traffic_raw", changed)
+                    self.assertNotIn("traffic_counters", changed)
+
+    def test_psutil_uses_raw_linux_counters_and_serializes_reads(self):
         client = load_client("client-psutil.py")
         active = 0
         maximum_active = 0
@@ -43,13 +94,45 @@ class ClientMetricTests(unittest.TestCase):
                 active -= 1
             return {}
 
-        with mock.patch.object(client["psutil"], "net_io_counters", side_effect=fake_counters, create=True):
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(client["psutil"], "net_io_counters", side_effect=fake_counters, create=True):
             with ThreadPoolExecutor(max_workers=12) as executor:
                 list(executor.map(lambda _index: client["_get_net_io_counters"](), range(48)))
 
         self.assertEqual(maximum_active, 1)
         self.assertEqual(len(calls), 48)
-        self.assertTrue(all(kwargs == {"pernic": True} for _args, kwargs in calls))
+        self.assertTrue(all(kwargs == {"pernic": True, "nowrap": False} for _args, kwargs in calls))
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(client["psutil"], "net_io_counters", create=True) as read:
+            client["_get_net_io_counters"]()
+            read.assert_called_once_with(pernic=True)
+
+    def test_swapped_names_do_not_import_the_previous_interfaces_bytes(self):
+        nic = namedtuple("NIC", "bytes_recv bytes_sent")
+        with mock.patch.dict(os.environ, TRAFFIC_INTERFACES="eth0,eth1"):
+            client = load_client("client-psutil.py")
+        values = {"eth0": nic(1000, 500), "eth1": nic(100, 50)}
+        indexes = {"eth0": 2, "eth1": 3}
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(client["psutil"], "net_io_counters", create=True, return_value=values) as read, \
+                mock.patch("socket.if_nametoindex", side_effect=indexes.__getitem__):
+            before, after = {}, {}
+            client["add_network_traffic"](before)
+            values.update(eth0=nic(120, 60), eth1=nic(1030, 515))
+            indexes.update(eth0=3, eth1=2)
+            client["add_network_traffic"](after)
+            self.assertEqual(read.call_args_list, [mock.call(pernic=True, nowrap=False)] * 2)
+            self.assertEqual(before["traffic_counters"], {"i2": (1000, 500), "i3": (100, 50)})
+            self.assertEqual(after["traffic_counters"], {"i2": (1030, 515), "i3": (120, 60)})
+
+    def test_nonpositive_history_uses_bounded_default(self):
+        for name in ("client-linux.py", "client-psutil.py"):
+            for value, size in (("0", 100), ("-99", 100), ("7", 7)):
+                with self.subTest(client=name, value=value), \
+                        mock.patch.dict(os.environ, PING_PACKET_HISTORY_LEN=value), \
+                        mock.patch("sys.stderr", new_callable=io.StringIO) as warnings:
+                    self.assertEqual(load_client(name)["PING_PACKET_HISTORY_LEN"], size)
+                    self.assertEqual("PING_PACKET_HISTORY_LEN" in warnings.getvalue(), int(value) <= 0)
 
     def test_psutil_totals_exclude_virtual_interfaces(self):
         client = load_client("client-psutil.py")
@@ -133,20 +216,22 @@ veth123: 8000 8 0 0 0 0 0 0 8000 8 0 0 0 0 0 0
                 boot_id = "11111111-2222-3333-4444-555555555555" if platform == "linux" else None
                 with self.subTest(filename=filename, platform=platform, expected=expected), \
                         mock.patch.object(sys, "platform", platform), \
+                        mock.patch("socket.if_nameindex", return_value=[]), \
                         mock.patch("socket.if_nametoindex", side_effect=indexes), \
                         mock.patch.dict(report_traffic.__globals__, network_counters=sample, TRAFFIC_BOOT_ID=boot_id):
                     report = {}
                     report_traffic(report)
-                    sample.assert_called_once_with({})
+                    sample.assert_called_once_with({}, set())
                     self.assertEqual((report["network_in"], report["network_out"]), (50, 70))
                     self.assertEqual(report.get("traffic_counters"), expected)
                     self.assertEqual(report.get("traffic_boot_id"), boot_id)
+                    self.assertEqual(report.get("traffic_unavailable", False), platform == "linux")
 
     def test_empty_automatic_selection_preserves_other_metrics(self):
         for filename in ("client-linux.py", "client-psutil.py"):
             report_traffic = load_client(filename)["add_network_traffic"]
             with self.subTest(filename=filename), mock.patch("builtins.print"), \
-                    mock.patch.dict(report_traffic.__globals__, network_counters=lambda standby: {}):
+                    mock.patch.dict(report_traffic.__globals__, network_counters=lambda standby, excluded: {}):
                 report = {"cpu": 30}
                 report_traffic(report)
                 self.assertEqual(report, {"cpu": 30, "traffic_unavailable": True})
@@ -190,6 +275,12 @@ veth123: 8000 8 0 0 0 0 0 0 8000 8 0 0 0 0 0 0
                     self.assertIn("i2", mixed["traffic_counters"])
                     self.assertNotIn("traffic_standby", mixed)
                     self.assertTrue(mixed["traffic_overlap"])
+                with mock.patch.dict(ports, brTenant=["vlan42", "vethGuest"]):
+                    indirect = {}
+                    report_traffic(indirect)
+                    self.assertTrue(indirect["traffic_overlap"])
+                    self.assertEqual(set(indirect["traffic_counters"]), {"i3", "i4", "i5", "i7"})
+                    self.assertEqual(indirect["traffic_standby"], report["traffic_standby"])
                 with mock.patch.dict(report_traffic.__globals__, TRAFFIC_INTERFACES={"eth0"}):
                     explicit = {}
                     report_traffic(explicit)

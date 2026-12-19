@@ -56,7 +56,12 @@ PORT = _env_int("PORT", PORT)
 INTERVAL = _env_int("INTERVAL", INTERVAL)
 PROBEPORT = _env_int("PROBEPORT", PROBEPORT)
 PROBE_PROTOCOL_PREFER = _env_str("PROBE_PROTOCOL_PREFER", PROBE_PROTOCOL_PREFER)
-PING_PACKET_HISTORY_LEN = _env_int("PING_PACKET_HISTORY_LEN", PING_PACKET_HISTORY_LEN)
+history_len = _env_int("PING_PACKET_HISTORY_LEN", PING_PACKET_HISTORY_LEN)
+if history_len > 0:
+    PING_PACKET_HISTORY_LEN = history_len
+else:
+    print("PING_PACKET_HISTORY_LEN must be positive; using {}".format(PING_PACKET_HISTORY_LEN),
+          file=sys.stderr)
 CU = _env_str("CU", CU)
 CT = _env_str("CT", CT)
 CM = _env_str("CM", CM)
@@ -414,12 +419,24 @@ def counted_interfaces(counters, bridge_ports=None):
     if bridge_ports is not None:
         # Entries in lower other than VLANs came from a successful brif read.
         for name in included.intersection(lower).difference(parents):
-            if lower[name]:
+            if name in counted and lower[name]:
+                # A partially covered bridge stays billable. Check its entire
+                # lower path for overlap, including deduplicated VLANs.
+                reachable = set()
+                pending = list(lower[name])
+                while pending:
+                    port = pending.pop()
+                    if port != name and port not in reachable:
+                        reachable.add(port)
+                        pending.extend(lower.get(port, ()))
+                bridge_ports[name] = reachable
+            elif lower[name]:
+                # Standby accounting relies on direct port readings only.
                 bridge_ports[name] = lower[name]
     return counted
 
 
-def network_counters(bridges=None):
+def network_counters(bridges=None, excluded=None):
     counters = {}
     try:
         with open('/proc/net/dev') as devices:
@@ -432,6 +449,8 @@ def network_counters(bridges=None):
         return {}
     bridge_ports = {} if bridges is not None else None
     selected = counted_interfaces(counters, bridge_ports)
+    if excluded is not None and not TRAFFIC_INTERFACES:
+        excluded.update(counters.keys() - selected)
     if bridge_ports:
         for name, ports in bridge_ports.items():
             bridges[name] = (counters[name], ports)
@@ -464,12 +483,41 @@ def interface_key(name):
         return name
 
 
-def add_network_traffic(report):
+def linux_interface_indexes():
+    if sys.platform.startswith('linux'):
+        try:
+            return {name: index for index, name in socket.if_nameindex()}
+        except (AttributeError, OSError, ValueError):
+            pass
+    return None
+
+
+def add_traffic_exclusions(report, before, after, excluded, previous):
+    if not TRAFFIC_BOOT_ID or TRAFFIC_INTERFACES or before is None or after is None:
+        return
+    # Distinguish a deliberate exclusion from a missing counter read. Send
+    # all exclusions on connection and only newly excluded devices thereafter.
+    hidden = {'i' + str(before[name]) for name in excluded
+              if name in before and before[name] == after.get(name)}
+    removed = hidden if previous is None else hidden - previous
+    if removed:
+        report['traffic_boot_id'] = TRAFFIC_BOOT_ID
+        report['traffic_excluded'] = sorted(removed)
+    if previous is not None:
+        previous.clear()
+        previous.update(hidden)
+
+
+def add_network_traffic(report, previous_excluded=None):
+    before = linux_interface_indexes()
     bridges = {}
-    counters = network_counters(bridges)
+    excluded = set()
+    counters = network_counters(bridges, excluded)
     totals = liuliang(counters)
     if totals is None:
         report['traffic_unavailable'] = True
+        if excluded:
+            add_traffic_exclusions(report, before, linux_interface_indexes(), excluded, previous_excluded)
         return
     if TRAFFIC_INTERFACES:
         report['traffic_explicit'] = True
@@ -491,16 +539,68 @@ def add_network_traffic(report):
     ids = {}
     for name in list(counters) + list(standby):
         ident = interface_key(name) if sys.platform.startswith('linux') else name
+        if not isinstance(ident, int) and before and name in before:
+            ident = before[name]
         ids[name] = 'i' + str(ident) if isinstance(ident, int) else 'n' + ident
-    if len(set(ids.values())) != len(ids):
-        # A rename between reading the counters and resolving indexes.
+    after = linux_interface_indexes()
+    if len(set(ids.values())) != len(ids) or (before is not None and after is not None and
+                                              any(before.get(name) != after.get(name) for name in ids)):
+        # Retry on the next report instead of moving a baseline to another
+        # device when a rename races the counter read.
+        report['traffic_unavailable'] = True
         return
     report['traffic_counters'] = {ids[name]: pair for name, pair in counters.items()}
+    if TRAFFIC_BOOT_ID and sys.platform.startswith('linux'):
+        if all(ids[name].startswith('i') for name in counters):
+            report['traffic_raw'] = True
+            add_traffic_exclusions(report, before, after, excluded, previous_excluded)
+        elif before is not None and after is not None:
+            # Do not silently change a Linux ifindex into a display-name
+            # meter just because the device disappeared during this read.
+            report['traffic_unavailable'] = True
     if standby:
         report['traffic_standby'] = {
             ids[name]: {'bytes': pair, 'ports': sorted(ids[port] for port in ports)}
             for name, (pair, ports) in standby.items()
         }
+
+
+def capture_traffic_checkpoint():
+    if not TRAFFIC_BOOT_ID or not sys.platform.startswith('linux'):
+        return None
+    report = {}
+    add_network_traffic(report)
+    if report.get('traffic_raw'):
+        return {'boot_id': report['traffic_boot_id'], 'uptime': get_uptime(),
+                'explicit': bool(TRAFFIC_INTERFACES), 'counters': report['traffic_counters']}
+    return None
+
+
+def initial_traffic_checkpoint():
+    try:
+        current = capture_traffic_checkpoint()
+    except (OSError, ValueError, IndexError):
+        # The regular reporting loop can retry a transient startup read.
+        return None
+    supplied = os.getenv('TRAFFIC_CHECKPOINT', '').strip()
+    if not supplied or not current:
+        return current
+    try:
+        sample = json.loads(supplied)
+        if (isinstance(sample, dict) and sample.keys() == current.keys() and
+                sample['boot_id'] == current['boot_id'] and sample['explicit'] is current['explicit'] and
+                type(sample['uptime']) is int and 0 < sample['uptime'] <= current['uptime'] and
+                isinstance(sample['counters'], dict) and sample['counters'].keys() == current['counters'].keys()):
+            for device, pair in sample['counters'].items():
+                if not (isinstance(pair, list) and len(pair) == 2 and
+                        all(type(v) is int and 0 <= v <= limit for v, limit in zip(pair, current['counters'][device]))):
+                    break
+            else:
+                return sample
+    except (ValueError, RecursionError):
+        pass
+    print('Ignoring incompatible TRAFFIC_CHECKPOINT; using current counters.', file=sys.stderr, flush=True)
+    return current
 
 
 def tupd():
@@ -844,6 +944,12 @@ def agent_handshake(connection, username, password):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--traffic-checkpoint']:
+        checkpoint = capture_traffic_checkpoint()
+        if not checkpoint:
+            sys.exit('No complete Linux traffic checkpoint available')
+        print(json.dumps(checkpoint, separators=(',', ':')))
+        sys.exit(0)
     cli_args = parse_cli_args(sys.argv[1:])
     SERVER = cli_args.get('SERVER', SERVER)
     PORT = int(cli_args.get('PORT', PORT))
@@ -853,6 +959,7 @@ if __name__ == '__main__':
     if INTERVAL < 1:
         sys.exit("INTERVAL must be a positive number of seconds")
     socket.setdefaulttimeout(30)
+    startup_checkpoint = initial_traffic_checkpoint()
     get_realtime_data()
     while True:
         s = None
@@ -880,6 +987,8 @@ if __name__ == '__main__':
             next_ip_check = 0.0
             CPUCores = get_cpu_cores()
             CPUModel = get_cpu_model()
+            pending_checkpoint = startup_checkpoint
+            previous_excluded = set()
             while True:
                 CPU = get_cpu(stream.wait_for_sample)
                 Uptime = get_uptime()
@@ -904,7 +1013,9 @@ if __name__ == '__main__':
                 array['cpu'] = CPU
                 array['cpu_cores'] = CPUCores
                 array['cpu_model'] = CPUModel
-                add_network_traffic(array)
+                add_network_traffic(array, previous_excluded)
+                if pending_checkpoint and array.get('traffic_raw'):
+                    array['traffic_checkpoint'] = pending_checkpoint
                 add_probe_metrics(array)
                 array['tcp'], array['udp'], array['process'], array['thread'] = tupd()
                 array['io_read'] = diskIO.get("read")
@@ -914,6 +1025,8 @@ if __name__ == '__main__':
                     f"{name}={monitor_value(state)}" for name, state in sorted(monitorServer.items())
                 )
                 stream.send_report(array)
+                if 'traffic_checkpoint' in array:
+                    pending_checkpoint = None
         except OSError as error:
             print("Disconnected:", error)
         except Exception as error:

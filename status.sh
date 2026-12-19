@@ -364,17 +364,20 @@ configure_server() { server_settings edit; }
 server_settings() {
   # Keep the menu input on fd 3 while Python reads the embedded program.
   python3 - "$1" "$server_conf" "$server_env" 3<&0 <<'PY'
+import errno
 import getpass
 import http.client
 import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 mode, config_path, env_path = sys.argv[1:]
@@ -425,12 +428,34 @@ def replace(path, before, after):
             os.unlink(tmp)
 
 
-def save_local(path, before, after, action):
+def wait_for_agent(expected):
+    # Type=simple acknowledges the restart before either listener has bound.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            if running_api(expected):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, subprocess.CalledProcessError):
+            pass
+        time.sleep(0.1)
+    return False
+
+
+def save_local(path, before, after, action, new_agent=None, old_agent=None):
+    def apply(expected):
+        try:
+            if subprocess.call(['systemctl', action, 'status-server']) != 0:
+                return False
+            return expected is None or wait_for_agent(expected)
+        except OSError:
+            return False
+
     active = subprocess.call(['systemctl', 'is-active', '--quiet', 'status-server']) == 0
     replace(path, before, after)
-    if active and subprocess.call(['systemctl', action, 'status-server']) != 0:
+    if active and not apply(new_agent):
         replace(path, after, before)
-        subprocess.call(['systemctl', action, 'status-server'])
+        if not apply(old_agent):
+            sys.exit('已还原原文件，但无法确认原服务恢复，请查看服务日志')
         sys.exit('服务未能应用新配置，已经还原原文件，请查看服务日志')
 
 
@@ -470,15 +495,34 @@ def change_port():
         agent_ips, http_ips = addresses(host), addresses(http_host)
         if agent_ips & http_ips or any(ip.is_unspecified for ip in agent_ips | http_ips):
             sys.exit('Agent 与 HTTP 监听地址和端口冲突')
-    line = 'AGENT_ADDR={}:{}'.format(host, int(new_port))
+    # Leave the old process and its config untouched for an occupied port.
+    available = False
+    for family, kind, proto, _, addr in socket.getaddrinfo(
+            host.strip('[]') or None, int(new_port), type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE):
+        try:
+            with socket.socket(family, kind, proto) as probe:
+                # Linux needs reuse for recently closed connections. On BSD
+                # a wildcard bind with reuse may overlap a live specific IP.
+                if sys.platform.startswith('linux'):
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(addr)
+                available = True
+        except OSError as exc:
+            if not host and exc.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                continue
+            sys.exit('Agent 端口不可用，未修改配置：{}'.format(exc))
+    if not available:
+        sys.exit('没有可用的 Agent 监听地址')
+    new_agent = '{}:{}'.format(host, int(new_port))
+    line = 'AGENT_ADDR=' + new_agent
     if match:
         text = text[:match.start()] + line + text[match.end():]
     else:
         text += ('' if not text or text.endswith('\n') else '\n') + line + '\n'
-    save_local(env, before, text.encode(), 'restart')
+    save_local(env, before, text.encode(), 'restart', new_agent, '{}:{}'.format(host, old_port))
 
 
-def api_request(address, method, path, token='', data=None, revision=''):
+def api_request(address, method, path, token='', data=None, revision='', timeout=8):
     host, port = address
     headers = {'Authorization': 'Bearer ' + token} if token else {}
     if revision:
@@ -486,7 +530,7 @@ def api_request(address, method, path, token='', data=None, revision=''):
     if data is not None:
         headers['Content-Type'] = 'application/json'
         data = json.dumps(data, ensure_ascii=False).encode()
-    conn = http.client.HTTPConnection(host, port, timeout=8)
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         conn.request(method, path, body=data, headers=headers)
         response = conn.getresponse()
@@ -498,7 +542,7 @@ def api_request(address, method, path, token='', data=None, revision=''):
         conn.close()
 
 
-def running_api():
+def running_api(expected_agent=None):
     # Read the live unit's effective environment, including systemd drop-ins.
     if subprocess.call(['systemctl', 'is-active', '--quiet', 'status-server']) != 0:
         return None
@@ -509,7 +553,7 @@ def running_api():
     proc = Path('/proc') / pid
     values = dict(item.split(b'=', 1) for item in (proc / 'environ').read_bytes().split(b'\0') if b'=' in item)
     token = values.get(b'ADMIN_TOKEN', b'').decode()
-    if not token:
+    if not token and expected_agent is None:
         return None
     addr = values.get(b'HTTP_ADDR', b':8080').decode()
     args = [a.decode() for a in (proc / 'cmdline').read_bytes().split(b'\0')]
@@ -532,13 +576,15 @@ def running_api():
                 address = numeric, int(port)
                 break
     else:
-        sys.exit('HTTP_ADDR 未解析到本机地址，已取消')
-    health = api_request(address, 'GET', '/api/health')
+        raise ValueError('HTTP_ADDR 未解析到本机地址，已取消')
+    health = api_request(address, 'GET', '/api/health', timeout=0.5 if expected_agent else 8)
     advertised = Path(health['configPath'])
     if not advertised.is_absolute():
         advertised = proc / 'cwd' / advertised
     if health['service']['pid'] != int(pid) or advertised.resolve() != config:
-        sys.exit('管理端口和本机 systemd 服务不匹配，已取消')
+        raise ValueError('管理端口和本机 systemd 服务不匹配，已取消')
+    if expected_agent is not None:
+        return health['agent']['running'] and health['agent']['address'] == expected_agent
     return address, token
 
 
@@ -555,11 +601,21 @@ def nodes_menu():
             sys.exit('请输入 1 至 10')
     before = config.read_bytes()
     doc = json.loads(before)
+    if not isinstance(doc.get('servers'), list):
+        sys.exit('配置缺少有效的 servers 数组，未修改文件')
     endpoint = running_api() if mode == 'edit' else None
     if endpoint:
         address, token = endpoint
         snapshot = api_request(address, 'GET', '/api/config', token)
-    nodes = doc.setdefault('servers', [])
+        # Retain edits on disk, but never submit a different node list or
+        # silently clear a collection omitted from an older config file.
+        current = snapshot['config']
+        if [str(n['username']).strip() for n in doc['servers']] != [n['username'] for n in current['servers']]:
+            sys.exit('磁盘节点与运行中的配置不一致，请检查并重载配置后再编辑')
+        for key in ('monitors', 'sslcerts', 'watchdog'):
+            if doc.get(key) is None:
+                doc[key] = current[key]
+    nodes = doc['servers']
     if mode == 'list' or choice != '1':
         print('节点总数 {}'.format(len(nodes)))
         for node in nodes:
@@ -604,13 +660,16 @@ def nodes_menu():
             changes[key] = value
         if 'username' in changes:
             new_id = changes['username']
-            if ':' in new_id and (adding or new_id != username):
-                sys.exit('节点登录用户名不能包含冒号')
+            if (':' in new_id or '/' in new_id) and (adding or new_id != username):
+                sys.exit('节点登录用户名不能包含冒号或斜杠')
             if any(n is not item and str(n['username']).strip() == new_id for n in nodes):
                 sys.exit('该用户名已存在')
             if not adding and new_id != username:
                 if prompt('新用户名会建立新的流量账本。保留账目请修改节点名称；继续改用户名请输入 y', 'n').lower() != 'y':
                     return
+            if not endpoint and (adding or new_id != username):
+                # stats.json may still belong to a deleted node with this login.
+                changes['traffic_instance'] = secrets.token_hex(16)
         if not adding and all(item.get(k) == v for k, v in changes.items()):
             return
         item.update(changes)

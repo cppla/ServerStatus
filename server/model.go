@@ -29,6 +29,8 @@ type ServerConfig struct {
 	Password   string `json:"password"`
 	MonthStart int    `json:"monthstart"`
 	Disabled   bool   `json:"disabled,omitempty"`
+	// Empty on pre-existing nodes. Only a new login gets a new ledger identity.
+	TrafficInstance string `json:"traffic_instance,omitempty"`
 }
 
 type MonitorConfig struct {
@@ -39,11 +41,12 @@ type MonitorConfig struct {
 }
 
 type SSLCertConfig struct {
-	Name     string `json:"name"`
-	Domain   string `json:"domain"`
-	Port     int    `json:"port"`
-	Interval int    `json:"interval"`
-	Callback string `json:"callback"`
+	Name      string `json:"name"`
+	Domain    string `json:"domain"`
+	Port      int    `json:"port"`
+	Interval  int    `json:"interval"`
+	Callback  string `json:"callback"`
+	jobSuffix string
 }
 
 type WatchdogConfig struct {
@@ -105,6 +108,9 @@ type AgentStats struct {
 	Online6        *bool       `json:"online6"`
 
 	TrafficCounters    json.RawMessage `json:"traffic_counters,omitempty"`
+	TrafficCheckpoint  json.RawMessage `json:"traffic_checkpoint,omitempty"`
+	TrafficRaw         bool            `json:"traffic_raw,omitempty"`
+	TrafficExcluded    []string        `json:"traffic_excluded,omitempty"`
 	TrafficStandby     json.RawMessage `json:"traffic_standby,omitempty"`
 	TrafficExplicit    bool            `json:"traffic_explicit,omitempty"`
 	TrafficUnavailable bool            `json:"traffic_unavailable,omitempty"`
@@ -186,11 +192,21 @@ var collectionSpecs = map[string]collectionSpec{
 }
 
 func normalizeConfig(input ConfigDocument) (ConfigDocument, RuntimeConfig, *APIError) {
+	return normalizeConfigWithServers(input, nil)
+}
+
+func normalizeConfigWithServers(input ConfigDocument, previous []ServerConfig) (ConfigDocument, RuntimeConfig, *APIError) {
 	doc, err := cloneDocument(input)
 	if err != nil {
 		return nil, RuntimeConfig{}, &APIError{Status: 400, Message: "config must be a JSON object", Details: map[string]any{"error": err.Error()}}
 	}
 
+	// Omitting an optional billing day during an API edit must not move an
+	// existing ledger into a new period. A new login still defaults to day 1.
+	billingDays := make(map[string]int, len(previous))
+	for _, server := range previous {
+		billingDays[server.Username] = server.MonthStart
+	}
 	for _, key := range []string{"servers", "monitors", "sslcerts", "watchdog"} {
 		spec := collectionSpecs[key]
 		raw := doc[key]
@@ -221,6 +237,11 @@ func normalizeConfig(input ConfigDocument) (ConfigDocument, RuntimeConfig, *APIE
 			}
 
 			for field, fallback := range spec.defaults {
+				if key == "servers" && field == "monthstart" {
+					if day, exists := billingDays[item["username"].(string)]; exists {
+						fallback = day
+					}
+				}
 				value, apiErr := normalizeInteger(item[field], field, index, fallback)
 				if apiErr != nil {
 					return nil, RuntimeConfig{}, apiErr
@@ -282,6 +303,7 @@ func buildRuntimeConfig(doc ConfigDocument) (RuntimeConfig, *APIError) {
 	}
 	runtime := RuntimeConfig{Servers: raw.Servers, Monitors: raw.Monitors, SSLCerts: raw.SSLCerts}
 	assignMonitorDisplayNames(runtime.Monitors)
+	assignCertJobs(runtime.SSLCerts)
 	occurrences := make(map[string]int)
 	for index, rule := range raw.Watchdogs {
 		compiled, err := compileWatchdog(rule)

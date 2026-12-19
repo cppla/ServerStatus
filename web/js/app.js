@@ -1,9 +1,22 @@
 const SORT_PREFERENCE_KEY = 'serverstatusSortPreference';
+const sessionPreferences = new Map();
+function readPreference(key){
+  if(sessionPreferences.has(key)) return sessionPreferences.get(key);
+  try{ return localStorage.getItem(key); }catch(_err){ return null; }
+}
+function savePreference(key, value){
+  try{
+    localStorage.setItem(key, value);
+    sessionPreferences.delete(key);
+  }catch(_err){
+    sessionPreferences.set(key, value);
+  }
+}
 
 function loadSortPreference(){
   const fallback = { sort: 'config', dir: 'asc' };
   try{
-    const saved = JSON.parse(localStorage.getItem(SORT_PREFERENCE_KEY) || 'null');
+    const saved = JSON.parse(readPreference(SORT_PREFERENCE_KEY) || 'null');
     const sortFields = Array.from(document.getElementById('sortSelect').options, option => option.value);
     if(saved && sortFields.includes(saved.sort) && (saved.dir === 'asc' || saved.dir === 'desc')) return saved;
   }catch(_err){}
@@ -24,7 +37,7 @@ const S = {
   suppressStatsReloadUntil: 0,
   filters: { query: '', status: 'all', os: 'all', ...initialSortPreference },
   admin: {
-    token: localStorage.getItem('serverstatusAdminToken') || '',
+    token: readPreference('serverstatusAdminToken') || '',
     connected: false,
     config: null,
     revision: '',
@@ -569,44 +582,69 @@ function serverRowHTML(s, m, signature){
   </tr>`;
 }
 
-function renderServers(){
+// Keep the live name button and its ancestors mounted between pointerdown
+// and click. Replace changed metric cells without disturbing that path.
+function updateServerElement(current, next){
+  for(const attr of Array.from(current.attributes)){
+    if(!next.hasAttribute(attr.name)) current.removeAttribute(attr.name);
+  }
+  for(const attr of next.attributes){
+    if(current.getAttribute(attr.name) !== attr.value) current.setAttribute(attr.name, attr.value);
+  }
+  const before = Array.from(current.childNodes), after = Array.from(next.childNodes);
+  after.forEach((child, i) => {
+    const old = before[i];
+    if(!old) current.appendChild(child);
+    else if(!old.isEqualNode(child)){
+      if(old.nodeType === Node.ELEMENT_NODE && old.nodeName === child.nodeName &&
+         (old.matches('button.node-name') || old.querySelector('button.node-name'))){
+        updateServerElement(old, child);
+      }else old.replaceWith(child);
+    }
+  });
+  before.slice(after.length).forEach(child => child.remove());
+}
+
+function renderServerItems(container, template, empty){
   const rows = visibleServers();
-  const tbody = $('serversBody');
+  if(!rows.length){
+    if(!container.firstElementChild || container.firstElementChild.hasAttribute('data-key')) container.innerHTML = empty;
+    return;
+  }
+  const existing = new Map();
+  const desired = new Set(rows.map(s => s._key));
+  for(const item of Array.from(container.children)){
+    if(desired.has(item.dataset.key)) existing.set(item.dataset.key, item);
+    else item.remove();
+  }
+  rows.forEach((s, index) => {
+    const m = metrics(s);
+    const signature = serverRowSignature(s, m);
+    let item = existing.get(s._key);
+    if(!item || item.dataset.sig !== signature){
+      const next = htmlElement(template(s, m, signature));
+      if(item) updateServerElement(item, next);
+      else item = next;
+    }
+    const at = container.children[index];
+    if(item !== at) container.insertBefore(item, at || null);
+  });
+}
+
+function renderServers(){
   document.querySelectorAll('#serversTable th[data-sort]').forEach(th => {
     th.classList.toggle('sorted-asc', th.dataset.sort === S.filters.sort && S.filters.dir === 'asc');
     th.classList.toggle('sorted-desc', th.dataset.sort === S.filters.sort && S.filters.dir === 'desc');
   });
-  if(!rows.length){
-    if(!tbody.querySelector('.empty-row')){
-      tbody.innerHTML = `<tr class="empty-row"><td colspan="13" class="muted" style="text-align:center;padding:1rem;">无数据</td></tr>`;
-    }
-    return;
-  }
-  tbody.querySelector('.empty-row')?.remove();
-  const existing = new Map([...tbody.querySelectorAll('tr.row-server')].map(row => [row.dataset.key, row]));
-  const desiredKeys = new Set(rows.map(s => s._key));
-  existing.forEach((row, key) => { if(!desiredKeys.has(key)) row.remove(); });
-  rows.forEach(s => {
-    const key = String(s._key);
-    const m = metrics(s);
-    const signature = serverRowSignature(s, m);
-    const current = existing.get(key);
-    let row = current;
-    if(!row || row.dataset.sig !== signature){
-      row = htmlElement(serverRowHTML(s, m, signature));
-      if(current) current.replaceWith(row);
-    }
-    tbody.appendChild(row);
-  });
+  renderServerItems($('serversBody'), serverRowHTML,
+    '<tr class="empty-row"><td colspan="13" class="muted" style="text-align:center;padding:1rem;">无数据</td></tr>');
 }
 
 function renderServersCards(){
-  const wrap = $('serversCards');
-  wrap.innerHTML = visibleServers().map(s => {
-    const m = metrics(s);
+  renderServerItems($('serversCards'), (s, m, signature) => {
     const live = m.online ? s : {};
     const spec = serverSpecLabel(s);
-    return `<div class="card${m.online ? '' : ' offline'}${osClass(s.os)}" data-key="${esc(s._key)}" data-online="${m.online ? 1 : 0}">
+    return `<div class="card${m.online ? '' : ' offline'}${osClass(s.os)}" data-key="${esc(s._key)}" data-sig="${esc(signature)}" data-online="${m.online ? 1 : 0}">
       <div class="card-header"><div class="card-title">${nodeIdentityHTML(s, m)}${spec ? `<span class="card-spec-chip" title="CPU 核心 / 总内存">${esc(spec)}</span>` : ''} <span class="tag">${esc(s.location || '-')}</span></div>${m.online ? protoPill(s) : ''}</div>
       <div class="kvlist">
         <div><span class="key">负载</span><span>${hasReading(live.load_1) ? live.load_1.toFixed(2) : '—'}</span></div>
@@ -619,7 +657,7 @@ function renderServersCards(){
       </div>
       ${buckets(m.losses)}
     </div>`;
-  }).join('') || '<div class="empty-state">无数据</div>';
+  }, '<div class="empty-state">无数据</div>');
 }
 
 function monitorReadings(server){
@@ -915,13 +953,13 @@ function bindTheme(){
   const btn = $('themeToggle');
   const mql = window.matchMedia('(prefers-color-scheme: light)');
   const apply = (light) => { document.body.classList.toggle('light', light); document.documentElement.classList.toggle('light', light); };
-  const saved = localStorage.getItem('theme');
+  const saved = readPreference('theme');
   apply(saved ? saved === 'light' : mql.matches);
-  mql.addEventListener('change', e => { if(!localStorage.getItem('theme')) apply(e.matches); });
+  mql.addEventListener('change', e => { if(!readPreference('theme')) apply(e.matches); });
   btn.addEventListener('click', () => {
     const toLight = !document.body.classList.contains('light');
     apply(toLight);
-    localStorage.setItem('theme', toLight ? 'light' : 'dark');
+    savePreference('theme', toLight ? 'light' : 'dark');
     if(S.openDetailKey) refreshDetail();
   });
 }
@@ -930,9 +968,7 @@ function syncSortControls(){
   $('sortDirection').textContent = S.filters.dir === 'desc' ? '降序' : '升序';
 }
 function saveSortPreference(){
-  try{
-    localStorage.setItem(SORT_PREFERENCE_KEY, JSON.stringify({ sort: S.filters.sort, dir: S.filters.dir }));
-  }catch(_err){}
+  savePreference(SORT_PREFERENCE_KEY, JSON.stringify({ sort: S.filters.sort, dir: S.filters.dir }));
 }
 function syncMobileFilterSummary(){
   const values = [];
@@ -1214,6 +1250,7 @@ function selectConfigItem(index, focusEditor){
   scrollConfigEditorIntoView();
 }
 function renderConfigEditor(item){
+  configReadVersion++;
   const def = activeConfigDef();
   $('configEditorHint').textContent = def.hint;
   $('configFields').innerHTML = def.fields.map(field => fieldHTML(field, item || {})).join('');
@@ -1312,6 +1349,12 @@ async function writeConfigItem(remove){
   const key = S.admin.selectedType, index = S.admin.selectedIndex;
   const def = activeConfigDef();
   const item = remove ? configItems()[index] : formConfigItem();
+  if(!remove && key === 'servers' && item.username !== configItems()[index]?.username){
+    if(item.username.includes('/') || item.username.includes(':')){
+      return setAdminStatus('节点登录用户名不能包含冒号或斜杠。', 'err');
+    }
+    if(index >= 0 && !confirm('更改用户名会新建流量账本。要保留本期流量，请只修改节点名。确认更改用户名？')) return;
+  }
   if(remove && (!item || !confirm(`删除${def.label} ${def.title(item)}？`))) return;
   const inputs = () => Array.from($('configFields').querySelectorAll('input, textarea'));
   const submitted = new Map(inputs().map(input => [input, configInputValue(input)]));
@@ -1353,13 +1396,23 @@ async function resetServerTraffic(index){
   const server = configItems()[index];
   if(!server) return setAdminStatus('请先选择要重置月流量的节点。', 'err');
   const title = server.name || server.username || '未命名节点';
-  if(!confirm(`将节点 ${title} 的月流量重置为 0？`)) return;
+  if(!confirm(`重置节点 ${title} 的本期流量？仅重置本次已上报的方向，缺少读数的方向会保留。`)) return;
   setConfigSaving(true);
   try{
     const data = await api(`/api/servers/${encodeURIComponent(server.username)}/reset-traffic`, { method:'POST', headers: configRevisionHeader() });
     const beforeIn = humanMinMBFromB(data.stats?.month_in_before || 0);
     const beforeOut = humanMinMBFromB(data.stats?.month_out_before || 0);
-    setAdminStatus(`${title} 月流量已重置为 0（重置前 ↓${beforeIn} / ↑${beforeOut}）。`, 'ok');
+    const stats = data.stats || {};
+    if(stats.reset_in && stats.reset_out){
+      setAdminStatus(`${title} 月流量已重置为 0（重置前 ↓${beforeIn} / ↑${beforeOut}）。`, 'ok');
+    }else if(stats.reset_in || stats.reset_out){
+      const cleared = stats.reset_in ? '下行' : '上行';
+      const retained = stats.reset_in ? '上行' : '下行';
+      const value = stats.reset_in ? stats.month_out_after : stats.month_in_after;
+      setAdminStatus(`${title} ${cleared}已重置为 0。${retained}未上报，保留 ${humanMinMBFromB(value)}。`, 'warn');
+    }else{
+      setAdminStatus(`${title} 已收到重置响应，请核对上下行剩余流量。`, 'warn');
+    }
     setTimeout(fetchData, 1500);
   }catch(err){
     setAdminStatus('重置月流量失败：' + err.message, 'err');
@@ -1368,6 +1421,8 @@ async function resetServerTraffic(index){
   }
 }
 function bindAdmin(){
+  // A refresh may clear the old draft, never edits made after the request.
+  $('configFields').addEventListener('input', () => { configReadVersion++; });
   $('configItemList').addEventListener('click', e => {
     const row = e.target.closest('button.config-row');
     if(row) selectConfigItem(Number(row.dataset.index), e.detail === 0);
@@ -1376,7 +1431,7 @@ function bindAdmin(){
   $('adminTokenForm').addEventListener('submit', async e => {
     e.preventDefault();
     S.admin.token = $('adminToken').value.trim();
-    localStorage.setItem('serverstatusAdminToken', S.admin.token);
+    savePreference('serverstatusAdminToken', S.admin.token);
     try{ await loadConfig(); }catch(err){ setAdminStatus('认证失败：' + err.message, 'err'); }
   });
   $('refreshConfigBtn').addEventListener('click', async () => { try{ await loadConfig(); }catch(err){ setAdminStatus('刷新失败：' + err.message, 'err'); } });

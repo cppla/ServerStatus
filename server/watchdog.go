@@ -36,7 +36,11 @@ func normalizeLegacyExpression(input string) string {
 		current := runes[index]
 		if quote != 0 {
 			output.WriteRune(current)
-			if current == quote && (index == 0 || runes[index-1] != '\\') {
+			if current == '\\' && index+1 < len(runes) {
+				// Consume an escaped quote or backslash as a pair.
+				index++
+				output.WriteRune(runes[index])
+			} else if current == quote {
 				quote = 0
 			}
 			continue

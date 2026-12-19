@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
@@ -333,6 +334,109 @@ func TestSSLExpiryCooldownSurvivesRestart(t *testing.T) {
 	restarted.executeSSLCheck(key, state)
 	if calls.Load() != 2 {
 		t.Fatal("the next notification was not delivered after cooldown")
+	}
+}
+
+func TestDuplicateCertificateJobsKeepSeparateCooldowns(t *testing.T) {
+	var first, second atomic.Int32
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/first":
+			first.Add(1)
+		case "/second":
+			second.Add(1)
+		default:
+			t.Errorf("unexpected callback %s", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+	_, doc := sslTestServer(t, nil)
+	one := doc["sslcerts"].([]any)[0].(map[string]any)
+	one["domain"], one["callback"] = "localhost", receiver.URL+"/first?message="
+	two := maps.Clone(one)
+	two["interval"], two["callback"] = 60, receiver.URL+"/second?message="
+	app := newTestApp(t, doc)
+	check := func(app *App, wantFirst, wantSecond int32) {
+		t.Helper()
+		if len(app.certs) != len(app.runtime.SSLCerts) {
+			t.Fatal("certificate jobs were collapsed")
+		}
+		for key, state := range app.certs {
+			app.executeSSLCheck(key, state)
+			if !state.Mismatch || state.LastError != "" {
+				t.Fatalf("expected a local hostname mismatch, got %+v", state)
+			}
+		}
+		if first.Load() != wantFirst || second.Load() != wantSecond {
+			t.Fatalf("calls = %d/%d, want %d/%d", first.Load(), second.Load(), wantFirst, wantSecond)
+		}
+	}
+	change := func(app *App, records ...any) {
+		t.Helper()
+		doc["sslcerts"] = records
+		if _, err := app.replaceConfig(doc, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(app, 1, 0)
+	change(app, one, two)
+	check(app, 1, 1)
+	keys := app.runtime.SSLCerts
+	if keys[0].Interval != 7200 || keys[1].Interval != 60 {
+		t.Fatal("independent check intervals not retained")
+	}
+	app.certs[certKey(keys[0])].LastAlarmMismatch = time.Now().Add(-25 * time.Hour)
+	change(app, two, one)
+	restarted, err := NewApp(app.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	check(restarted, 2, 1)
+	change(restarted, one)
+	check(restarted, 2, 1)
+	change(restarted, one, one)
+	check(restarted, 3, 1)
+}
+
+func TestLegacyDuplicateCertificateCooldown(t *testing.T) {
+	_, doc := sslTestServer(t, nil)
+	one := doc["sslcerts"].([]any)[0].(map[string]any)
+	two := maps.Clone(one)
+	two["interval"] = 30
+	doc["sslcerts"] = []any{one, two}
+	app := newTestApp(t, doc)
+	jobs := app.runtime.SSLCerts
+	old := certAlarmTimes{LastAlarm7: time.Now()}
+	app.restoreSSLAlarms(map[string]certAlarmTimes{certBaseKey(jobs[0]): old})
+	if !app.certs[certKey(jobs[0])].LastAlarm7.IsZero() || app.certs[certKey(jobs[1])].LastAlarm7 != old.LastAlarm7 {
+		t.Fatal("only the last job used to run and should inherit the legacy cooldown")
+	}
+}
+
+func TestCertificateCooldownWhenSiblingRemovedOffline(t *testing.T) {
+	_, doc := sslTestServer(t, nil)
+	one := doc["sslcerts"].([]any)[0].(map[string]any)
+	two := maps.Clone(one)
+	two["interval"] = 30
+	doc["sslcerts"] = []any{one, two}
+	app := newTestApp(t, doc)
+	job := app.runtime.SSLCerts[1]
+	want := time.Now().UTC()
+	app.certs[certKey(job)].LastAlarm7 = want
+	app.Close()
+	doc["sslcerts"] = []any{two}
+	if err := writeConfig(app.opts.ConfigPath, doc); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := NewApp(app.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if !fresh.certs[certBaseKey(job)].LastAlarm7.Equal(want) {
+		t.Fatal("offline edit discarded the remaining certificate job's notification cooldown")
 	}
 }
 

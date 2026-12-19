@@ -54,6 +54,34 @@ func TestWatchdogLegacyRulesEvaluate(t *testing.T) {
 	}
 }
 
+func TestWatchdogLegacyEscapes(t *testing.T) {
+	for _, name := range []string{`abc\`, `abc\\`, `a\"|b=1&d\`, `上海"机房&x|y=1`} {
+		for _, op := range []string{"&", "|", "&&", "||"} {
+			rule := fmt.Sprintf("name=%q%scpu>10", name, op)
+			compiled, err := compileWatchdog(WatchdogConfig{Rule: rule})
+			if err != nil {
+				t.Fatalf("%s: %v", rule, err)
+			}
+			for _, same := range []bool{false, true} {
+				env := WatchdogEnvironment{Name: name}
+				if !same {
+					env.Name = "other"
+				}
+				if op[0] == '&' {
+					env.CPU = 20
+				}
+				got, err := expr.Run(compiled.Program, env)
+				if err != nil || got != same {
+					t.Fatalf("%s, same=%t: %v, %v", rule, same, got, err)
+				}
+			}
+		}
+	}
+	if got := normalizeLegacyExpression(`name='a\'&|=\\'&cpu>10`); got != `name=='a\'&|=\\'&&cpu>10` {
+		t.Fatalf("single-quoted escapes: %s", got)
+	}
+}
+
 func TestDuplicateMonitorDisplayNamesPreserveConfiguredNamesAndTargets(t *testing.T) {
 	names := []string{"web", "web", "web (2)", "web", "web (2)", "独立"}
 	want := []string{"web", "web (3)", "web (2)", "web (4)", "web (2) (2)", "独立"}

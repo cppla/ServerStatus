@@ -20,17 +20,9 @@ func NewAgentServer(app *App) *AgentServer {
 	return &AgentServer{app: app}
 }
 
-func (s *AgentServer) ListenAndServe() error {
-	listener, err := net.Listen("tcp", s.app.opts.AgentAddr)
-	if err != nil {
-		return err
-	}
-	s.app.logger.Printf("agent TCP listening on %s", listener.Addr())
-	return s.Serve(listener)
-}
-
 func (s *AgentServer) Serve(listener net.Listener) error {
 	defer listener.Close()
+	s.app.logger.Printf("agent TCP listening on %s", listener.Addr())
 	s.app.agentRunning.Store(true)
 	defer s.app.agentRunning.Store(false)
 	go func() {
@@ -134,7 +126,11 @@ func (s *AgentServer) handleConnection(conn net.Conn) {
 				return
 			}
 			if s.app.agentPong(username, connectionID) {
-				_, _ = io.WriteString(conn, "0\n")
+				if s.app.persistFailed.Load() {
+					_, _ = io.WriteString(conn, "1\n")
+				} else {
+					_, _ = io.WriteString(conn, "0\n")
+				}
 			}
 		case strings.HasPrefix(line, "pong"):
 			value := strings.TrimSpace(strings.TrimPrefix(line, "pong"))
@@ -291,7 +287,9 @@ func (a *App) disconnectAgent(username string, conn net.Conn, connectionID uint6
 
 func (a *App) updateAgent(username string, connectionID uint64, update AgentStats) bool {
 	in, out := update.interfaceReadings()
-	update.TrafficCounters, update.TrafficStandby = nil, nil
+	excluded := update.TrafficExcluded
+	update.TrafficCounters, update.TrafficStandby, update.TrafficCheckpoint = nil, nil, nil
+	update.TrafficExcluded = nil
 	a.nodeMu.Lock()
 	node := a.nodes[username]
 	if node == nil || !node.Connected || node.ConnectionID != connectionID {
@@ -304,19 +302,34 @@ func (a *App) updateAgent(username string, connectionID uint64, update AgentStat
 	if update.Online6 != nil {
 		node.Online6 = *update.Online6
 	}
+	first := !node.HasUpdate
 	node.Stats = update
 	node.HasUpdate = true
 	now := time.Now()
 	period := trafficPeriodStart(now, node.Config.MonthStart)
-	node.TrafficIn.update(update.NetworkIn, update.Uptime, period, now, in)
-	node.TrafficOut.update(update.NetworkOut, update.Uptime, period, now, out)
+	oldIn, oldOut := node.TrafficIn.Used, node.TrafficOut.Used
+	saveIn := node.TrafficIn.update(update.NetworkIn, update.Uptime, period, now, in)
+	saveOut := node.TrafficOut.update(update.NetworkOut, update.Uptime, period, now, out)
 	if update.TrafficUnavailable {
 		node.TrafficIn.Unavailable, node.TrafficOut.Unavailable = true, true
+		if !update.TrafficExplicit && len(excluded) > 0 {
+			saveIn = node.TrafficIn.excludeUnavailable(update.TrafficBootID, excluded) || saveIn
+			saveOut = node.TrafficOut.excludeUnavailable(update.TrafficBootID, excluded) || saveOut
+		}
 	}
 	if update.TrafficOverlap && update.NetworkIn >= 0 && update.NetworkOut >= 0 {
 		node.TrafficIn.NeedsReview, node.TrafficOut.NeedsReview = true, true
 	}
+	// The first observation and any meter break need a new full baseline.
+	// Journal intermediate increases before sending a positive acknowledgement.
+	full := saveIn || saveOut || a.persistFailed.Load() || (first && (update.NetworkIn >= 0 || update.NetworkOut >= 0))
+	save := node.Connection != nil && (full || node.TrafficIn.Used != oldIn || node.TrafficOut.Used != oldOut)
 	a.nodeMu.Unlock()
+	if save {
+		if err := a.saveAgentTraffic(username, connectionID, full); err != nil {
+			a.logger.Printf("write traffic checkpoint: %v", err)
+		}
+	}
 	a.evaluateWatchdogs(username, false)
 	return true
 }

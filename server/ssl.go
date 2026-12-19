@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -48,15 +49,75 @@ func (a *App) sslAlarmSnapshot() map[string]certAlarmTimes {
 func (a *App) restoreSSLAlarms(saved map[string]certAlarmTimes) {
 	a.certMu.Lock()
 	defer a.certMu.Unlock()
-	for key, alarms := range saved {
-		if state := a.certs[key]; state != nil {
+	// Old snapshots kept only the last job for a duplicate endpoint.
+	legacy := make(map[string]string)
+	for _, config := range a.runtime.SSLCerts {
+		if config.jobSuffix != "" {
+			legacy[certBaseKey(config)] = certKey(config)
+		}
+	}
+	for key, state := range a.certs {
+		alarms, ok := saved[key]
+		if !ok && state.Config.jobSuffix == "" {
+			// A sibling may have been removed in the file while stopped.
+			alarms, ok = saved[key+duplicateCertSuffix(state.Config, 0)]
+		}
+		if !ok && legacy[certBaseKey(state.Config)] == key {
+			alarms, ok = saved[certBaseKey(state.Config)]
+		}
+		if ok {
 			state.certAlarmTimes = alarms
 		}
 	}
 }
 
-func certKey(config SSLCertConfig) string {
+func certBaseKey(config SSLCertConfig) string {
 	return fmt.Sprintf("%s\x00%s\x00%d", config.Name, config.Domain, config.Port)
+}
+
+func certKey(config SSLCertConfig) string {
+	return certBaseKey(config) + config.jobSuffix
+}
+
+func duplicateCertSuffix(c SSLCertConfig, index int) string {
+	return fmt.Sprintf("\x00%x:%d:%d", sha256.Sum256([]byte(c.Callback)), c.Interval, index)
+}
+
+// Preserve existing single-job keys and keep duplicate destinations distinct
+// across reordering. Do not copy callback URLs into the stats file.
+func assignCertJobs(configs []SSLCertConfig) {
+	count := make(map[string]int)
+	for _, config := range configs {
+		count[certBaseKey(config)]++
+	}
+	occurrences := make(map[SSLCertConfig]int)
+	for i := range configs {
+		configs[i].jobSuffix = ""
+		c := configs[i]
+		if count[certBaseKey(c)] > 1 {
+			configs[i].jobSuffix = duplicateCertSuffix(c, occurrences[c])
+			occurrences[c]++
+		}
+	}
+}
+
+// When a job gains or loses siblings, its previous key is the one for
+// the other representation. Only the first identical job inherits it.
+func (a *App) previousCert(config SSLCertConfig) *CertState {
+	if state := a.certs[certKey(config)]; state != nil {
+		return state
+	}
+	first := duplicateCertSuffix(config, 0)
+	if config.jobSuffix == "" {
+		return a.certs[certBaseKey(config)+first]
+	}
+	if config.jobSuffix == first {
+		config.jobSuffix = ""
+		if state := a.certs[certKey(config)]; state != nil && state.Config == config {
+			return state
+		}
+	}
+	return nil
 }
 
 func (a *App) reconcileCerts(configs []SSLCertConfig) {
@@ -68,7 +129,7 @@ func (a *App) reconcileCerts(configs []SSLCertConfig) {
 		// A reload requests a fresh check, even when the config is unchanged.
 		// Replace the state so an in-flight check cannot publish an old result.
 		state := &CertState{Config: config}
-		if existing := a.certs[key]; existing != nil {
+		if existing := a.previousCert(config); existing != nil {
 			state.certAlarmTimes = existing.certAlarmTimes
 		}
 		next[key] = state
